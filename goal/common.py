@@ -123,5 +123,3 @@ def read_template(name: str) -> bytes:
         return path.read_bytes()
     except OSError as exc:
         raise GoalError(f"cannot read bundled template {path}: {exc}") from exc
-
-

@@ -1,147 +1,278 @@
 # ModelAdapter-Agent
 
-ModelAdapter-Agent 是一个面向 LoongForge 的模型适配工作流。它把模型适配、精度对齐和 Eval 接入拆成可复用的领域 Skill，用 Clawo 管理 Agent 执行、会话和恢复，用独立 Judge 验收当前候选。
+ModelAdapter-Agent 帮助把已经在原生框架中训练的具身模型迁移到 LoongForge。它固定原训练任务，引导 Codex 修改目标代码，再由 Judge 检查当前候选能否训练、是否使用相同样本、数值是否对齐。
 
-GigaBrain 0.7 是可选案例，不是核心依赖。公共 Task、Workflow、Judge 和 Skill 不包含模型名分支；模型入口、资产、采集器和阈值放在 `recipes/<model>/`。
+Agent 可以提出改动和修复问题，但不能用自己的完成报告代替验收。最后结论来自受保护运行记录和原始产物。
 
-## 工作方式
+当前版本聚焦 `train`。它提供数据集与采样、模型与 Trainer、数值比较和正式 TARGET 证据链路。Eval 接入、长训 checkpoint 恢复、生产级调度和跨模型 Benchmark 不在这个版本内。
+
+## 适用场景
+
+- 一个模型已经能在原生框架中训练，现在需要在 LoongForge 中跑通相同训练语义。
+- 迁移后的 Dataset、Sampler、Model、Trainer 或数值结果需要独立检查。
+- 多个会话或多个 Agent 需要交接同一候选、失败证据和剩余预算。
+- 发布前需要一份能追溯源码、环境、候选、作业和回执的交付目录。
+
+## 工作结果
+
+一次完整适配会留下以下可复核结果。
+
+| 结果 | 内容 |
+| --- | --- |
+| 检查记录 | 实际源码、配置、环境、资产、候选训练入口和待确认问题 |
+| 冻结任务 | `task.yaml`、BASE 契约、样本计划、比较规则、预算和 `GOAL.md` |
+| 候选 | 只包含授权写入的模型入口、数据适配、Trainer 调整和收敛改动 |
+| Judge 回执 | Functional、Data、Numerics、Integrity 和 Final Contract 的当前结论 |
+| 交付目录 | 报告、逐值比较、候选补丁、来源清单和可移植证据包 |
+
+## 真实 8 卡历史结果
+
+GigaBrain 0.7 是当前已归档的真实案例。结果来自 2026-12-13 的 8 卡 LoongForge A2D 短程训练，不是仿真结果。
+
+| 项目 | 历史记录 |
+| --- | --- |
+| 模型 | GigaBrain 0.7 3.5B A2D |
+| 训练窗口 | 3 个 optimizer step，8 个 rank |
+| 比较 | BASE 与 TARGET 各 1 次，共 24 个 `(step, rank)` 位置 |
+| 指标 | `total_loss`，要求绝对差 `< 0.01` |
+| 最坏差 | `0.0037395420951843`，位置 `[2, 2]` |
+| Judge | Functional、Data、Numerics、Integrity 和 Final Contract 历史 PASS |
+
+这条记录证明归档证据链在当时冻结的 8 卡任务、候选和环境上可以逐字回放。它没有重新执行训练，也不能证明当前源码树、当前 GPU 环境或未提供的候选快照仍然通过。证据包还缺少完整候选快照、部分冻结输入和补丁到候选的独立映射，因此当前交付复放是 `BLOCKED`，当前验收状态是 `NOT_PROVEN`。
+
+案例的覆盖范围限于 A2D 短程训练。历史数据探针只验证了 rank 0。归档中的 `samples.json` 和 `effective.json` 含有从契约复制的计划值，不能证明所有训练进程实际使用了这些样本和配置。非 rank 0 的指标来自保留六位小数的训练日志。Eval、性能分析、长训和断点恢复没有被这份结果覆盖。GPU、容器、调度、存储和作业清理由任务运行环境提供，不由本仓库承诺。
+
+## 在 Codex 中开始
+
+在 Linux GPU 主机上打开 Codex，把下面的路径换成本次任务的真实绝对路径，然后粘贴提示。它会先做只读预检，在获得契约和预算批准后继续完成适配、Judge 验收和 delivery。
 
 ```text
-任务输入
-  -> Task 预检与冻结
-  -> Clawo Workflow
-  -> 模型适配 Skill
-  -> 精度对齐 Skill
-  -> 独立 Judge 检查
-  -> Final Contract
+使用 ModelAdapter-Agent（https://github.com/Zachary-wW/Loong-Adaptation）把这个模型接入 LoongForge。
+把仓库克隆到我指定的独立目录，准备期间不要修改原始源码和共享资产。
+
+原生源码仓库：/absolute/path/to/native-model-source
+LoongForge 目标仓库：/absolute/path/to/LoongForge
+BASE Python：/absolute/path/to/base-env/bin/python
+TARGET Python：/absolute/path/to/target-env/bin/python
+
+先只读检查仓库提交、真实训练入口和配置、两套环境、权重、数据、tokenizer、GPU、磁盘、可写范围和已有 sandbox 或 scheduler。只询问源码和环境无法回答的决定，选项要基于你实际找到的证据。
+
+再运行 `python3 -m goal inspect`，按 `goal/templates/FORMULATOR_BRIEF.md` 完成分析并运行 `python3 -m goal formulate`。先把任务、未解决问题和预算交给我确认。我批准这个任务和 GPU 预算后，继续完成 BASE 冻结、模型适配、精度检查、Judge 验收、必要修复和 delivery 交付，不要停在计划或只给建议。没有明确批准时不要启动 GPU，不要修改共享资产，不要发送外部消息，也不要声称正式验收通过。
 ```
 
-Task 负责冻结可复现的 BASE、采集规则和预算。Workflow 负责编排和交接，不在本地重新实现状态机。Judge 只读取当前候选和受保护证据，不把 Agent 自报当作验收结论。
+提示中的顺序很重要。Codex 先观察仓库、环境、资产和资源，再构造 `inspection.json`。没有预检证据时，不要填训练命令、样本 ID、阈值或预算。
 
-## 安装
+## 手动快速开始
 
-需要 Python 3.10 或更高版本。
+准备 Python 3.10 或更新版本，并从仓库根目录运行。
 
 ```sh
 python3 -m pip install -r requirements.txt
+./scripts/test.sh core
 ```
 
-CPU Workflow 集成测试还需要 Node.js 22 和固定版本的 Clawo。运行真实 Goal 还需要已配置的 Agent 引擎。
+先写一个只描述事实的基础输入。路径换成当前环境中的真实位置。
 
-- `@enderfga/claw-orchestrator@8.6.0`
-- Codex 或其他受支持的 Agent 引擎
+```yaml
+model: my-model
+base_paths:
+  - /path/to/native-model-source
+transplant_path: /path/to/LoongForge
+landing_dir: loongforge/embodied
+scope: train
+ckpt: /path/to/checkpoint
+datasets:
+  - /path/to/dataset
+tokenizer: /path/to/tokenizer
+base_env: /path/to/base-env/bin/python
+target_env: /path/to/target-env/bin/python
+training_config: /path/to/native-model-source/configs/train.yaml
+gpu_count: 8
+```
 
-Linux 上如果要验证 CPU 进程隔离，还需要 operator 提供的 `bubblewrap`。
+执行只读检查。
 
-## 快速开始
+```sh
+python3 -m goal inspect \
+  --input model-input.yaml \
+  --output inspection-001
+```
 
-运行核心测试：
+成功时命令退出 `0`，并生成以下文件。
+
+```text
+inspection-001/
+  inspection.json
+  questions.yaml
+  analysis.template.yaml
+  FORMULATOR_BRIEF.md
+```
+
+按 `questions.yaml` 和 `FORMULATOR_BRIEF.md` 完成分析后，生成经过 Task Schema 校验的契约。
+
+```sh
+python3 -m goal formulate \
+  --inspection inspection-001 \
+  --analysis analysis.yaml \
+  --output formulation-001
+```
+
+成功时会生成 `task.yaml`、`task.sha256`、`formulation.json` 和 `ADAPTATION_BRIEF.md`。此时只完成准备，没有运行 BASE、TARGET 或 GPU，`formal_acceptance` 仍为 `false`。
+
+下一步由任务所有者复核契约和预算，再运行预检与冻结。
+
+```sh
+python3 -m task preflight \
+  --task formulation-001/task.yaml \
+  --output preflight-001
+
+python3 -m task prepare \
+  --task formulation-001/task.yaml \
+  --output frozen-001
+```
+
+`preflight` 不启动训练。`prepare` 会按契约执行或绑定 BASE，成功后才发布不可变 freeze。命令、字段和证据边界见 [Task 参考](task/README.md) 与 [接入指南](docs/onboarding.md)。
+
+## 适配与验收
+
+```text
+源码与资产
+  -> goal inspect
+  -> 完整分析与 task.yaml
+  -> Task preflight / BASE freeze
+  -> 模型适配
+  -> Functional + Data Gate
+  -> 精度对齐
+  -> Numerics + Integrity Gate
+  -> Final Contract
+  -> Candidate + Receipts + Delivery
+```
+
+1. **冻结**。Task 确认入口、双环境、资产摘要、训练窗口、比较规则和预算。BASE 必须来自真实入口，缺输入时不发布正式 freeze。
+2. **适配**。Agent 只在授权 TARGET 路径内实现模型入口、数据集、采样、Trainer 和启动配置。外部候选不改 BASE、冻结记录、Judge 或凭据。
+3. **检查**。Functional 核对真实对象构建，Data 核对实际 Builder、Sampler、样本顺序和分片，Numerics 使用冻结指标比较 BASE 与 TARGET。
+4. **修复**。只有当前候选的 Functional 或 Data 可修复 FAIL 回到适配，Numerics FAIL 回到精度。旧候选 PASS 不继承。
+5. **交付**。Judge 对同一候选发布当前回执，`accept` 复核全部检查。`delivery` 读取冻结任务、受保护 TARGET、Judge run 和候选补丁，生成可移植报告。
+
+CPU 夹具回执始终带 `evidence_kind: local_fixture` 和 `formal_acceptance: false`。只有受保护 `official_target` 证据上的 Final Contract 可以签发正式验收。
+
+## Workflow 与 Judge 命令
+
+启动、查询和恢复同一 Clawo run。
+
+```sh
+python3 -m workflow start \
+  --root RUN_ROOT \
+  --run-id RUN_ID \
+  --frozen FROZEN \
+  --config WORKFLOW_CONFIG
+
+python3 -m workflow status --root RUN_ROOT --run-id RUN_ID
+python3 -m workflow resume --root RUN_ROOT --run-id RUN_ID
+```
+
+Judge 从受保护运行记录读取上下文。执行前设置 `MODELADAPTER_JUDGE_ROOT` 和 `MODELADAPTER_RUN_ID`。
+
+```sh
+python3 -m judge verify \
+  --task-id TASK_ID \
+  --candidate-id CANDIDATE_ID \
+  --check-id CHECK_ID
+
+python3 -m judge accept \
+  --task-id TASK_ID \
+  --candidate-id CANDIDATE_ID
+```
+
+详细参数、记录布局和恢复规则见 [Workflow 参考](workflow/README.md)、[Judge 参考](judge/README.md) 和 [验收协议](docs/contracts.md)。
+
+## 生成交付目录
+
+`delivery export` 读取已有的 freeze、受保护 TARGET、Judge run 和候选补丁。下面的命令不会导入证据包代码、应用补丁或启动训练。
+
+```sh
+python3 -m delivery export \
+  --frozen FROZEN_DIR \
+  --target TARGET_EVIDENCE_DIR \
+  --judge-run JUDGE_RUN_DIR \
+  --patch CANDIDATE.patch \
+  --snapshot CANDIDATE_SNAPSHOT \
+  --metadata REVIEW_METADATA.json \
+  --output delivery-001
+```
+
+`--snapshot PATH` 用于核对完整候选快照与 TARGET 指纹、Judge snapshot digest。当前 CLI 使用 `--frozen` 读取 BASE 证据。计划中的 `--baseline PATH`，以及从 BASE 树、`--patch FILE` 到 `--snapshot PATH` 的自动 linkage 仍在开发中。这个链路尚未验证时，报告会保持 `patch_linkage_not_proven` 或 `candidate_snapshot_unavailable`，不能标记为 `READY`。
+
+## 接入新模型
+
+模型相关内容放在一个独立的 `recipes/<model>/` 任务包中。
+
+```text
+recipes/my-model/
+  README.md                 # 环境、入口、资产和已知限制
+  AGENTS.md                 # 可选的案例级操作说明
+  task.template.yaml        # 生成的契约形状，不是可运行任务
+  launch.py                 # 候选侧启动或采集入口
+  collector.py              # 该模型的受控产物采集
+  tests/                    # CPU 夹具和契约测试
+```
+
+公共模块只通过任务契约加载案例结果。`recipes/` 可以引用模型名、包名、阈值和专属入口，`task/`、`judge/`、`workflow/`、`goal/` 和 `delivery/` 不导入案例代码，也不按模型名分支。
+
+完整的接入顺序、检查点和本文档中没有覆盖的环境细节见 [新模型接入](docs/onboarding.md)。
+
+## 测试
 
 ```sh
 ./scripts/test.sh core
 ```
 
-运行包含 GigaBrain 案例的完整测试：
+核心测试覆盖 Task、Judge、Workflow、Goal、Delivery 和基础夹具。它可以在移除所有 recipe 后运行。
 
 ```sh
 ./scripts/test.sh all
 ```
 
-运行 Clawo HTTP 集成测试时，设置固定的 Clawo 包路径：
+完整模式先运行核心测试，再自动发现 `recipes/*/tests/`。新增 recipe 不需要修改测试脚本。Clawo HTTP 测试还需要 Node.js 22 和固定的 `@enderfga/claw-orchestrator@8.6.0`。
 
 ```sh
 WORKFLOW_CLAWO_PACKAGE=/path/to/node_modules/@enderfga/claw-orchestrator \
   ./scripts/test.sh all
 ```
 
-CPU 测试不启动真实 GPU，也不产生正式验收。真实 TARGET 必须由 Task 在绑定的 GPU 分配和隔离环境中执行，再由 Judge 读取受保护证据。
+CPU 测试不启动 Agent、GPU 或真实训练。Linux 上的 namespace 测试可选设置 `MODELADAPTER_TEST_BWRAP`。详见 [本地 CPU 测试](docs/local-cpu-testing.md)。
 
-## 常用入口
-
-| 入口 | 用途 |
-| --- | --- |
-| `python3 -m task` | 校验、冻结和运行 Task；支持 `prepare`、`preflight`、`verify`、`target` |
-| `scripts/run.sh` | Task 命令的便捷包装 |
-| `python3 -m workflow` | 启动、查询和恢复 Clawo Workflow |
-| `python3 -m judge` | 执行独立检查和发布回执 |
-| [Task 参考](task/README.md) | Task 契约、Preflight、Freeze 和 TARGET 证据 |
-| [Workflow 参考](workflow/README.md) | 两阶段 CPU 训练、Clawo Goal 和恢复 |
-| [Judge 参考](judge/README.md) | 检查类型、回执和 Final Contract |
-| [本地 CPU 测试](docs/local-cpu-testing.md) | 安装、运行和排查 |
-| [验收协议](docs/contracts.md) | Task、Candidate、Receipt 和 Handoff 协议 |
-| [GigaBrain 案例](recipes/giga-brain07/README.md) | 如何准备和验证一个真实模型案例 |
-
-Task 的典型入口：
-
-以下命令假设已经有合法的 `task.yaml` 和可写运行目录。
-
-```sh
-python3 -m task preflight --task task.yaml --output preflight
-python3 -m task prepare --task task.yaml --output frozen
-python3 -m task verify --frozen frozen
-```
-
-Workflow 的典型入口：
-
-```sh
-python3 -m workflow start --root RUN_ROOT --run-id RUN_ID \
-  --frozen FROZEN --config WORKFLOW_CONFIG
-python3 -m workflow status --root RUN_ROOT --run-id RUN_ID
-python3 -m workflow resume --root RUN_ROOT --run-id RUN_ID
-```
-
-Judge 的典型入口：
-
-Judge 从受保护运行记录读取上下文。执行前设置 `MODELADAPTER_JUDGE_ROOT` 和
-`MODELADAPTER_RUN_ID`，不要在命令行传入候选路径或启动参数。
-
-```sh
-python3 -m judge verify --task-id TASK_ID --candidate-id CANDIDATE_ID --check-id CHECK_ID
-python3 -m judge accept --task-id TASK_ID --candidate-id CANDIDATE_ID
-```
-
-完整参数、文件布局和受保护记录要求见对应参考文档。
-
-## 目录
+## 仓库结构
 
 | 路径 | 职责 |
 | --- | --- |
-| `skills/` | 领域 Skill 的唯一来源 |
-| `task/` | Task Schema、Preflight、Freeze、BASE 和 TARGET 执行 |
-| `workflow/` | Clawo Workflow、候选快照、重试和恢复胶水 |
-| `judge/` | Functional、Data、Numerics、Integrity 和 Final Contract |
-| `recipes/` | 可选的模型案例包；核心代码不导入 |
-| `testing/` | 共享 CPU 测试夹具，不是生产入口 |
-| `docs/` | 用户指南、协议和设计文档 |
-| `scripts/` | 测试和 Task 便捷入口 |
+| [`skills/`](skills/README.md) | 模型适配、精度对齐和 Eval 接入的领域方法 |
+| `task/` | 契约 Schema、Preflight、BASE Freeze、TARGET 证据 |
+| `workflow/` | Clawo 编排、候选快照、修复分流和恢复 |
+| `judge/` | 独立检查和回执 |
+| `goal/` | 只读源码检查与确定性任务生成 |
+| `delivery/` | 离线证据回放和交付打包 |
+| `recipes/` | 可选的模型案例包 |
+| `testing/` | 共享 CPU 夹具、边界检查和集成测试 |
+| `docs/` | 接入、验证、协议和参考记录 |
 
-`.agents/skills/*` 是指向 `skills/*` 的发现链接。编辑时修改 `skills/` 下的源文件。
+根目录 `skills/` 是唯一来源。`.agents/skills/*` 只是发现链接。
 
-## Skills
+## 范围与限制
 
-| Skill | 用途 |
-| --- | --- |
-| `model-adaptation` | 把 BASE 的 Dataset、Network 和 Trainer 适配到目标框架 |
-| `precision-alignment` | 对齐输入、Forward/Loss、Backward/Optimizer 和数值差异 |
-| `vla-model-eval-adapter` | 把模型接入 LoongForge Eval；当前运行时默认不执行 Eval |
+- BASE 和 TARGET 的真实 GPU 执行依赖任务所有者提供的机器、容器、资产和批准预算。
+- 候选隔离、正式 scheduler、集群身份、断点恢复和资源回收需要在部署环境中单独验证。
+- `local_fixture` 可以验证路由、契约和失败行为，不能证明真实训练成功。
+- 历史回执只说明归档记录的身份和内容。当前结论必须绑定当前源码树、当前环境和当前候选。
+- 本项目采用 Apache License 2.0。第三方来源和许可见 [NOTICE](NOTICE) 与 [Skills 说明](skills/README.md)。
 
-三个 Skill 是业务主体。模型特化内容放在 `recipes/<model>/`，公共 Task、Workflow 和 Judge 不按模型名分支。
+## 文档
 
-## 边界
-
-- `local_fixture` 是本地和 CI 证据，始终是零 GPU、`formal_acceptance: false`。
-- `official_target` 必须来自 Task 发布的受保护 TARGET 证据；Judge 只读取和校验，不启动训练。
-- 生产级多租户隔离、集群调度和长训 checkpoint 恢复不在当前仓库的运行范围内。
-- 模型权重、检查点、日志、运行目录和 `.audit/` 不进入仓库。
-- GigaBrain 的资产路径和 GPU 预算由案例环境提供，不作为公共默认值。
-
-## 设计文档
-
-- [实现方案](docs/design/implementation-plan.md)
-- [交付 Goal](docs/design/model-adaptation-goal.md)
-- [源码调研记录](docs/design/source-review.md)
-- [验收协议](docs/contracts.md)
-
-## 许可证
-
-本项目使用 Apache License 2.0。Skill 的来源和第三方许可信息见 [NOTICE](NOTICE) 与 [skills/README.md](skills/README.md)。
+- [新模型接入](docs/onboarding.md)
+- [验证与证据](docs/validation.md)
+- [架构与边界](docs/design/implementation-plan.md)
+- [适配目标](docs/design/model-adaptation-goal.md)
+- [接口与验收协议](docs/contracts.md)
+- [本地 CPU 测试](docs/local-cpu-testing.md)
+- [上游参考与探针](docs/design/source-review.md)
+- [GigaBrain 0.7 案例](recipes/giga-brain07/README.md)

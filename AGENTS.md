@@ -1,8 +1,21 @@
 # ModelAdapter-Agent
 
-- **Scope:** Read the [implementation plan](docs/design/implementation-plan.md). Keep model-specific launchers, collectors and comparison rules out of the common Task, Judge and Workflow code.
-- **Skills:** Root `skills/` is canonical. `.agents/skills/*` are discovery links. Do not edit through the links.
-- **Current commands:** Use the [task CLI reference](task/README.md), the [local CPU testing guide](docs/local-cpu-testing.md), and the [acceptance protocol](docs/contracts.md). Run `./scripts/test.sh core` for core checks and `./scripts/test.sh all` for the GigaBrain task package. Preserve the meaning and provenance of old evidence.
-- **GigaBrain validation:** Follow the [runbook](recipes/giga-brain07/README.md) in a prepared Docker or training environment. Keep source and mounted assets unchanged. Write inputs and evidence to a fresh run directory. Confirm the contract and GPU budget before launching.
+## System boundary
 
-Run affected tests from the repository root. Report evidence against the exact tested source tree and environment. CPU fixtures do not establish GPU results, TARGET equivalence or formal acceptance.
+- Read [the architecture](docs/design/implementation-plan.md), [the adaptation goal](docs/design/model-adaptation-goal.md), and [the acceptance protocol](docs/contracts.md) before changing common code.
+- Keep model-specific launchers, collectors, configuration transforms, sample rules, metrics, and thresholds inside the corresponding `recipes/<model>/` package.
+- The common `task/`, `judge/`, `workflow/`, `goal/`, and `delivery/` modules may load a recipe through a declared contract. They must not import recipe code or branch on a model name.
+- Treat model weights, data, checkpoints, environments, GPU allocation, sandboxing, schedulers, and job recovery as operator-provided infrastructure. Do not add defaults that imply this repository provisions them.
+
+## Skills and recipe guidance
+
+- Root `skills/` is canonical. `.agents/skills/*` are discovery links. Edit the source under `skills/`, never the links.
+- Each recipe may include its own `AGENTS.md` for collector details, environment requirements, and case-specific safety rules. Root guidance remains generic. A recipe worker owns its recipe-local instructions.
+- Preserve the meaning, identity, and provenance of archived evidence. Do not relabel a historical acceptance as a current result.
+
+## Commands and evidence
+
+- Run commands from the repository root. Use the [onboarding guide](docs/onboarding.md), [validation guide](docs/validation.md), and [local CPU testing guide](docs/local-cpu-testing.md).
+- Run `./scripts/test.sh core` for common checks. Run `./scripts/test.sh all` to include every discovered recipe test package.
+- Report tests against the exact tested tree and environment. CPU fixtures do not establish GPU availability, TARGET equivalence, or formal acceptance.
+- Before a real run, confirm the current contract, approved GPU budget, immutable inputs, fresh output directory, and cleanup path with the task owner.

@@ -1,6 +1,6 @@
-# 参考源码与探针记录
+# 上游参考与探针记录
 
-本文记录固定上游源码和历史探针，不是本项目的正式验收证据。V3.1 为历史设计参考，当前范围见[训练实现计划](implementation-plan.md)，运行条件见 [GigaBrain 手册](../../recipes/giga-brain07/README.md)。
+本文记录固定上游源码和已有探针，用于解释设计依据。它不是本项目的正式验收证据。当前架构见[架构与边界](implementation-plan.md)，运行条件见 [GigaBrain 手册](../../recipes/giga-brain07/README.md)。
 
 | 参考项目 | 固定提交 | 用法 |
 | --- | --- | --- |
@@ -48,6 +48,6 @@ RBA 先跑可复现的基线，再冻结验收。其 `goal/clawo/run.sh` 把 Jud
 
 复用[固定版本的训练 Skill](https://github.com/Zachary-wW/add-embodied-model/tree/16270e6bbea29d967740cbb2303b213e5a7201f7/plugins/add-embodied-model/skills)时保留 Apache-2.0 许可信息。审查 `check_registration.py`、`check_train_loss.py`、`report.py` 和探针的输入、出处及反例。`guard-base-readonly.py` 只补充编辑器提示；正式路径用只读挂载或已有权限设施。
 
-## 尚待实跑
+## 未覆盖范围
 
 本地探针只覆盖 Clawo npm 包的部分内核行为。HTTP 启动、Harness 与 Skill 发现、Router 可信状态、跨节点交接、集群身份、GPU 作业恢复和双环境训练仍需按计划实测。

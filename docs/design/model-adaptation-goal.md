@@ -1,56 +1,65 @@
-# 交付通用模型训练适配 Agent
+# 适配目标与验收边界
 
-从冻结的 BASE 训练任务出发，让真实 Agent 使用 `model-adaptation` 和 `precision-alignment`，产出能在 LoongForge 实际训练的 TARGET。由独立 Judge 验收当前候选，不以 Agent 自报、流程结束或 CPU 夹具代替验收。当前版本完成 `train` 全流程，`training` 保留为别名。Eval、训练子 Scope、长训 checkpoint 恢复和跨模型 Benchmark 不在本 Goal 内。
+## 目标
 
-遵守 [AGENTS.md](../../AGENTS.md)、[实现方案](implementation-plan.md)和[验收协议](../contracts.md)。以 GigaBrain 0.7 做真实验收，不以它定义公共流程。把入口、采集、指标语义和阈值留在 [GigaBrain 任务包](../../recipes/giga-brain07/README.md)；换掉该任务包不修改核心代码。
+从一个可复现、已冻结的 BASE 训练任务出发，让真实 Codex Agent 使用 `model-adaptation` 和 `precision-alignment`，在 LoongForge 中产出一个可以在相同训练语义下运行的 TARGET 候选。候选必须经过独立 Judge 的当前检查，不能以 Agent 自报、Workflow 结束或 CPU 夹具代替验收。
 
-## 只保留一个训练入口
+当前范围是 `train`，`training` 是兼容别名。输入和输出都应来自真实源码、配置、环境和资产。
 
-| 所有者 | 负责的记录和动作 |
+| 输入 | 输出 |
 | --- | --- |
-| Task | 预检、运行或绑定已批准的 BASE、发布和复核 `FrozenTask` |
-| 两个训练 Skill | 编辑授权的候选路径；按 Judge 的失败证据定位并修复问题 |
-| Clawo | 运行 Goal、Verifier、Router 和 Final Contract；保存节点、会话和运行状态；提供 `show`、`resume`、`cancel` |
-| 薄接线 | 将冻结契约编成原生流程，交接当前候选、回执和剩余预算；只有 Clawo 表达不了的领域判定才写本地代码 |
-| 可信执行环境和 Launcher | 固定候选快照、隔离运行、关联作业、恢复与清理资源 |
-| 独立 Judge | 验证受控产物并写回执。Final Contract 只读取并复核已发布的回执，不启动训练 |
+| 原生 BASE 源码、入口和配置 | LoongForge TARGET 候选 |
+| 双环境、权重、数据、tokenizer | 固定候选快照和有效启动配置 |
+| seed、精度、batch、optimizer、scheduler、step window | 实际样本、生效配置和原始指标 |
+| 比较规则、GPU 和修复预算 | Judge 回执、Final Contract 和交付证据 |
 
-先核实所用 Clawo 版本。单个原生 `clawo goal` 的通用失败重试不能代替两种业务分流；若仍如此，使用原生 Workflow 的 Goal、Verifier 和 Router。复用现有 Task、Judge 和经过实测的 Clawo 接线。不要另写状态机、会话服务、调度器或一套业务 CLI。候选、冻结任务和受保护的回执各有一个权威记录，不复制一份状态来推测进度。
+## 完成条件
 
-## 逐步验收
+以下条件必须同时满足。
 
-按 `A → B → C → D` 交付。每项留下可复跑命令和正反例证据。缺少外部条件时记录阻塞，完成可独立验证的工作，但不跳过验收标记 Goal 完成。
+- 当前 Task 已通过预检并发布不可变 freeze。
+- 候选只在授权路径内修改，BASE、冻结记录、Judge、凭据和共享资产保持只读。
+- Functional 确认 Registry、typed schema、Dataset、Model 和 Trainer 来自真实构建路径。
+- Data 确认实际 Builder、Sampler、样本 ID、顺序和 rank 分片与冻结契约一致。
+- Numerics 使用同一训练窗口和冻结比较规则，所有必选指标在容差内。
+- Integrity 确认冻结输入、候选快照、作业记录和原始产物没有被替换。
+- Final Contract 接受的是同一候选的当前完整回执。
+- 正式结论绑定受保护 `official_target` 证据、当前 GPU 环境和当前源码树。
 
-### A. 冻结可信训练任务
+任何一项缺失、过期、冲突或不可比都不能签发正式 PASS。
 
-范围为 `task/`、任务配置和预检。沿用 Task CLI。预检双环境、入口、资产摘要、允许写入路径、训练窗口、比较规则和预算。BASE 使用实际入口并记录生效配置、实际样本、原始指标及必要产物。冻结后用 `verify` 复核。在隔离副本修改一个绑定输入，必须拒绝；缺少必需资产、权限或 BASE 证据，不得发布正式冻结。先保存原树测试基线，区分旧失败和本次回归。
+## Gate 与修复
 
-### B. 在 Clawo 执行两个训练 Skill
+| Gate | 检查 | 失败处理 |
+| --- | --- | --- |
+| 适配 | 入口、Dataset、Sampler、Model、Trainer、样本和分片 | 可修复 Functional/Data FAIL 回到 `model-adaptation` |
+| 精度 | 输入、RNG、Forward/Loss、Backward/Optimizer、指标 | 仅可比较的 Numerics FAIL 回到 `precision-alignment` |
+| 完整性 | 摘要、候选、attempt、作业和受保护产物 | 阻塞，先核对事实和权限 |
+| Final | 当前候选的全部必选回执和运行级 Contract | 缺项、旧候选、错误回执或跳过均拒绝 |
 
-范围为 `workflow/`、两个训练 Skill 的交接和相应用例。让真实 Agent 在独立候选工作区读取冻结要求和相应 Skill。先做训练注册、Dataset、Sampler、Model、Trainer 的适配，再由 Runtime 固定候选和实际启动配置。验收以下路径：
+修复后的候选获得新的快照、attempt 和回执。旧 PASS 不继承，预算由冻结契约限制。
 
-| 步骤 | 必须观察到的结果 |
-| --- | --- |
-| 适配 Gate | 独立 Judge 验证真实构建和训练路径，核对实际 Builder、Sampler、样本顺序和 Rank 分片。当前候选的 Functional、Data、Integrity 全部 PASS 后才进入精度阶段。 |
-| 精度 Gate | `precision-alignment` 使用当前回执。若已对齐，不要求无意义改动；有可比差异时，从输入和 RNG、Forward 和 Loss、Backward 和 Optimizer 中定位最早分歧。当前候选须通过四项完整回归。用实际优化器更新及冻结的比较口径，不用舍入日志或步号交集补证。 |
-| 修复分流 | 只有当前、已验证且预算允许的业务 FAIL 才能修复。Functional 或 Data 的可修复 FAIL 回适配，只有 Numerics FAIL 回精度。完整回归覆盖新候选，不能继承旧候选 PASS。用可控反例观察每条路由。 |
-| 停止和恢复 | 完整性异常、过期或缺失证据、不可比、未运行、资源不明或预算耗尽不能推进。仅契约明确允许的瞬时基础设施错误可有限重试。Clawo 查看、恢复、取消同一 run；Launcher 先查同一提交键，不重复提交，取消后确认进程退出和资源释放。 |
-| Final Contract | 只接受当前不可变候选和活跃尝试的完整 PASS 回执。分别验证旧候选、缺项、错误回执和跳过 Final 均不能成功。成功同时要求 `state=completed`、`outcome=verified`、`runContractVerdict.passed=true` 和相符的 Final 回执。 |
+## 停止条件
 
-可先用 CPU 观察路由和失败行为，但用真实 Clawo Agent 验证两个现有 Skill 的读取和交接。不要为通过演示再造 Skill。
+出现以下情况时应停止推进并保留证据。
 
-### C. 验收真实执行边界和 GigaBrain 训练
+- BASE 或 TARGET 入口、配置、数据、tokenizer 或权重无法确定。
+- 冻结输入、候选快照、Job 或回执身份不一致。
+- GPU 分配、隔离、存储或预算没有所有者批准。
+- 作业提交结果不确定，取消后资源释放未确认。
+- 比较指标没有定义、低于所需样本覆盖或出现重复、冲突记录。
+- 当前结果只能由 CPU 夹具、模拟 GPU 或历史回执支撑。
 
-范围为 `judge/` 的可信执行绑定、已有 Launcher 接线和 `recipes/giga-brain07/`。先复用可用的隔离和 GPU 运行设施。候选不能写 BASE、冻结、Judge、回执或作业凭据；在非 GPU 环境先实测权限边界。正式模式不能仅靠一个配置标签开启。若现有设施无法证明隔离或回收，禁止正式启动。
+遇到瞬时基础设施错误时，只按契约允许的次数进行新 attempt。其他失败交给任务所有者决定，不通过放宽门槛换取 PASS。
 
-按 [V2 BASE 流程](../../recipes/giga-brain07/BASE-v2.md)在已批准的 Docker 或训练环境中确认源码、LoongForge 快照、数据、ckpt、容器环境及正式契约。已挂载的模型资产只读。批准的窗口、次数、GPU 数、墙钟、GPU-hours 和重试上限齐备后，才可在新运行目录启动。此文档不批准 GPU 用量。没有批准记录时不启动，不把 runbook 的建议值当批准；继续非 GPU 工作。
+## 真实案例的解释
 
-用本次冻结的 BASE 和真实 LoongForge TARGET 跑完短程训练。核对相同样本、训练口径、完成的 optimizer steps 和原始指标。按冻结的 GigaBrain V2 判据验收每个必选步的原始 `total_loss`，并确认两侧的真实产物。旧 V1 或 CPU 结果不能充当本次结果。留一组已知错误和纠正候选的对照；能用已保存的受控证据验证的反例不额外烧 GPU。验收至少一次实际作业的恢复不重提、取消后清理，并把必要的额外用量纳入批准额度。
+GigaBrain 0.7 的 8 卡 A2D 短程训练提供了历史正式验收记录。该记录证明归档任务、候选、受保护 TARGET、逐值比较和 Judge 回执链在冻结身份下可以回放。
 
-### D. 收敛入口并提交证据
+这份记录不是当前源码树的重新验收。归档缺少完整候选快照、部分冻结输入和可验证的补丁到候选映射，因此当前交付状态是 `BLOCKED`，当前验收是 `NOT_PROVEN`。案例覆盖 A2D 短程训练，不覆盖 Eval、性能、长训或断点恢复。
 
-范围为入口、测试和文档。新路径具备等价回归后，移除被替代的分阶段原型入口和仅服务该入口的夹具，保留能证明契约的少量反例。交付一条正式训练命令和 Clawo 原生查看、恢复、取消命令。从仓库根运行 `./scripts/test.sh core` 和 `./scripts/test.sh all`。把 GigaBrain 任务包从隔离测试树移走后，核心测试仍须通过。
+## 运行时责任
 
-保存源码版本或树摘要、环境版本、批准预算、实际 GPU 消耗、运行 ID、作业 ID、冻结和候选摘要、原始产物路径、阶段回执和 Final 回执。对运行次数和开销先记录旧路径可比基线。新路径不得为重复检查或恢复重复提交同一逻辑作业，且不得超批准额度；CPU 耗时不充当 GPU 基线。正式隔离和 GPU 契约需经负责人确认，预检失败或缺少权限应报告具体证据，不改门槛来换 PASS。
+任务所有者负责批准任务契约、GPU 用量、环境、挂载资产、候选写入范围和清理方式。Runtime 或部署侧负责候选快照、受保护存储、身份隔离、调度与作业查询。Judge 只读取受保护记录和产物。
 
-所有必选阶段都有上述证据，且真实 GigaBrain TARGET 的同一候选通过正式 Final Contract，才将该 Goal 标为完成。
+本仓库不自动创建 GPU 集群、生产 sandbox、多租户账户、长训 checkpoint 服务或外部消息。

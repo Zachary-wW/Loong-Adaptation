@@ -25,5 +25,14 @@ done
 "$python" -B -m unittest discover -s testing/tests -t . -p 'test_*.py' -v
 
 if [ "$mode" = all ]; then
-  "$python" -B -m unittest discover -s recipes/giga-brain07/tests -p 'test_*.py' -v
+  found=0
+  for recipe in recipes/*; do
+    tests_dir="$recipe/tests"
+    [ -d "$tests_dir" ] || continue
+    found=1
+    "$python" -B -m unittest discover -s "$tests_dir" -p 'test_*.py' -v
+  done
+  if [ "$found" -eq 0 ]; then
+    printf '%s\n' "No recipe test packages found; core tests are the complete suite."
+  fi
 fi
