@@ -1,6 +1,6 @@
 # 接口与验收协议
 
-本文定义[系统架构](design/implementation-plan.md)和交付协议。当前支持 `train` Scope 的 `local_fixture` CPU 回执，以及受保护 `official_target` TARGET 证据路径。任务准备见[任务 CLI 参考](../task/README.md)，两个训练 Skill 的 CPU 实跑入口见[两阶段 CPU 训练](../workflow/README.md#run-both-training-skills-on-cpu)。
+本文定义[系统架构](design/implementation-plan.md)和交付协议。当前支持 `train` Scope 的 `local_fixture` CPU 回执，以及受保护 `official_target` TARGET 证据路径。任务准备见[任务 CLI 参考](../task/README.md)，两个训练 Skill 的 CPU 实跑入口见[两阶段 CPU 训练](../goal/workflow/README.md#run-both-training-skills-on-cpu)。
 
 GigaBrain 3.5B 曾在真实 8 卡环境完成历史 Final Contract。该记录只能按归档身份回放，当前交付复放为 `BLOCKED`，当前验收为 `NOT_PROVEN`。子 Scope、生产级多租户候选 Sandbox、集群调度和长训恢复不在当前范围。测试中的 fake bubblewrap、fake `nvidia-smi` 和 CPU collector 不证明 GPU 结果。Clawo 上游已观察行为见[参考源码与探针记录](design/source-review.md)。
 

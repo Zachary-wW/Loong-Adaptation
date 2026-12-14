@@ -8,7 +8,7 @@ ModelAdapter-Agent 把“检查通过”和“可以运行”分开记录。源�
 | --- | --- | --- | --- |
 | 源码检查 | 阅读入口、配置和测试 | 当前源码可能如何运行 | 真实训练成功 |
 | CPU 夹具 | `./scripts/test.sh core` 或 `all` | Schema、边界、路由和回执逻辑 | GPU、镜像、资产和 TARGET 等价 |
-| 历史回放 | `python3 -m delivery replay` | 归档记录在冻结身份下一致 | 当前源码或环境重新通过 |
+| 历史回放 | `python3 -m scripts.delivery replay` | 归档记录在冻结身份下一致 | 当前源码或环境重新通过 |
 | 正式 TARGET | `python3 -m task target` 和 Judge | 当前候选在批准 GPU 环境中的受保护结果 | 未启用的 Scope 或 Eval |
 
 `local_fixture` 的每份回执都带 `formal_acceptance: false`。只有 `official_target` 的最终回执可以带 `formal_acceptance: true`。

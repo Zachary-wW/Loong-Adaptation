@@ -19,10 +19,7 @@ for skill in model-adaptation precision-alignment vla-model-eval-adapter; do
 done
 
 # Set WORKFLOW_CLAWO_PACKAGE to run the pinned Clawo HTTP tests.
-"$python" -B -m unittest discover -s task/tests -t . -p 'test_*.py' -v
-"$python" -B -m unittest discover -s judge/tests -t . -p 'test_*.py' -v
-"$python" -B -m unittest discover -s workflow/tests -t . -p 'test_*.py' -v
-"$python" -B -m unittest discover -s testing/tests -t . -p 'test_*.py' -v
+"$python" -B -m unittest discover -s tests -t . -p 'test_*.py' -v
 
 if [ "$mode" = all ]; then
   found=0

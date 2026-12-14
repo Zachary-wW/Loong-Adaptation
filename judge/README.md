@@ -41,7 +41,7 @@ Runtime must take the exclusive `flock` on `<run>/.runtime.lock` to atomically r
 
 Judge invokes `[frozen_target_python, "-I", "-B", "<run>/collector.py", ...]` with `--check-id`, `--snapshot`, `--output-dir`, `--contract`, `--attempt-id`, and one-based `--repetition`. It uses a fixed environment and its own output directory as cwd. The collector must exercise the real fixture path, derive observations from the objects and sampler it actually used, and publish evidence in that directory. Do not copy requested values or candidate-authored status as observations. Judge ignores collector stdout and stderr. It records the actual invocation and observes timeout, exit, and lingering process groups. These checks are not process isolation.
 
-With `cpu_sandbox`, bubblewrap launches the collector in a separate user, PID, mount, and network namespace. It mounts the snapshot, collector, frozen contract, and declared assets read-only. Only the attempt output and scratch space are writable. It does not mount the Judge root, receipts, host process tree, or GPU devices. The path requires Linux and system Python under `/usr/bin`. It neither establishes trusted observation for untrusted model code nor authorizes a formal run. Set `MODELADAPTER_TEST_BWRAP` to a canonical binary path to run `judge.tests.test_cpu_isolation`.
+With `cpu_sandbox`, bubblewrap launches the collector in a separate user, PID, mount, and network namespace. It mounts the snapshot, collector, frozen contract, and declared assets read-only. Only the attempt output and scratch space are writable. It does not mount the Judge root, receipts, host process tree, or GPU devices. The path requires Linux and system Python under `/usr/bin`. It neither establishes trusted observation for untrusted model code nor authorizes a formal run. Set `MODELADAPTER_TEST_BWRAP` to a canonical binary path to run `tests.judge.test_cpu_isolation`.
 
 ## Protected TARGET evidence
 
@@ -85,8 +85,8 @@ Replay validates the same protected binding, expiry, and raw hashes and returns 
 From the repository root:
 
 ```sh
-python3 -B -m unittest discover -s judge/tests -t . -p 'test_judge*.py' -v
-python3 -B -m unittest -v judge.tests.test_target
+python3 -B -m unittest discover -s tests/judge -t . -p 'test_judge*.py' -v
+python3 -B -m unittest -v tests.judge.test_target
 ```
 
 The fixture tests prepare a CPU freeze, create the protected records, and call the public CLI. The TARGET tests use a deterministic fake bubblewrap, `nvidia-smi`, and collector. They exercise the protected TARGET record, artifact hashes, multi-GPU command construction, no-network launch, final formal flag, and tamper rejection without a GPU. The results establish local CPU and fixture behavior only; they do not establish a real GPU run, TARGET equivalence, or production acceptance.

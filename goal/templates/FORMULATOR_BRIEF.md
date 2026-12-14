@@ -55,7 +55,7 @@ relative.
 Put model launchers, collectors, configuration transforms, dataset adapters,
 metric mappings, and thresholds in a model recipe or the immutable candidate
 after formulation. Do not add model names, model-specific commands, or model
-specific comparison rules to common `task/`, `judge/`, or `workflow/` code.
+specific comparison rules to common `task/`, `judge/`, or `goal/workflow/` code.
 
 ## Approval and execution boundary
 

@@ -4,7 +4,7 @@
 
 - Read [the architecture](docs/design/implementation-plan.md), [the adaptation goal](docs/design/model-adaptation-goal.md), and [the acceptance protocol](docs/contracts.md) before changing common code.
 - Keep model-specific launchers, collectors, configuration transforms, sample rules, metrics, and thresholds inside the corresponding `recipes/<model>/` package.
-- The common `task/`, `judge/`, `workflow/`, `goal/`, and `delivery/` modules may load a recipe through a declared contract. They must not import recipe code or branch on a model name.
+- The common `task/`, `judge/`, `goal/workflow/`, `goal/`, and `scripts/delivery/` modules may load a recipe through a declared contract. They must not import recipe code or branch on a model name.
 - Treat model weights, data, checkpoints, environments, GPU allocation, sandboxing, schedulers, and job recovery as operator-provided infrastructure. Do not add defaults that imply this repository provisions them.
 
 ## Skills and recipe guidance

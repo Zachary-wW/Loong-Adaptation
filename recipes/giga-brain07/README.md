@@ -4,7 +4,7 @@
 
 ## 运行 CPU 测试
 
-从仓库根目录运行。使用 Python 3.10 或更新版本，并在测试环境安装 `requirements.txt` 中的依赖。公共 Task 测试位于 `task/tests`，这里的循环只跑配方自身的检查。
+从仓库根目录运行。使用 Python 3.10 或更新版本，并在测试环境安装 `requirements.txt` 中的依赖。公共 Task 测试位于 `tests/task`，这里的循环只跑配方自身的检查。
 
 ```sh
 set -e

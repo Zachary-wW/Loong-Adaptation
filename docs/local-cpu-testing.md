@@ -25,7 +25,7 @@ export WORKFLOW_CLAWO_PACKAGE=/path/to/node_modules/@enderfga/claw-orchestrator
 
 ## 运行测试
 
-核心测试不依赖任何模型 recipe。
+核心测试从 `tests/` 递归发现，使用共享 CPU 夹具，不依赖任何模型 recipe。新增测试文件使用 `test_*.py` 命名，新增测试子包需包含 `__init__.py`。
 
 ```sh
 ./scripts/test.sh core
@@ -59,21 +59,21 @@ MODELADAPTER_TEST_BWRAP=/absolute/path/to/bwrap \
 
 | 测试组 | 主要覆盖 |
 | --- | --- |
-| `task/tests` | Schema、路径、Preflight、Freeze、BASE 失败、TARGET 记录 |
-| `judge/tests` | Functional、Data、Numerics、Integrity、回执、过期和 CPU 隔离 |
-| `workflow/tests` | Clawo HTTP、候选快照、修复分流、Final、作业恢复和取消 |
-| `testing/tests` | Goal、Delivery、边界、原生 Goal 契约和回执重放 |
+| `tests/task` | Schema、路径、Preflight、Freeze、BASE 失败、TARGET 记录 |
+| `tests/judge` | Functional、Data、Numerics、Integrity、回执、过期和 CPU 隔离 |
+| `tests/workflow` | Clawo HTTP、候选快照、修复分流、Final、作业恢复和取消 |
+| `tests/integration` | Goal、Delivery、边界、原生 Goal 契约和回执重放 |
 | `recipes/*/tests` | 各模型包的 CPU 样本、绑定、采集和启动夹具 |
 
-边界测试会读取当前 recipe 目录和任务模板，动态检查公共模块是否导入 recipe 或写死模型名。公共模块包括 `task/`、`judge/`、`workflow/`、`goal/` 和 `delivery/`。
+边界测试会读取当前 recipe 目录和任务模板，动态检查公共模块是否导入 recipe 或写死模型名。公共模块包括 `task/`、`judge/`、`goal/workflow/`、`goal/` 和 `scripts/delivery/`。
 
 ## 常用单组命令
 
 ```sh
-python3 -B -m unittest discover -s task/tests -t . -p 'test_*.py' -v
-python3 -B -m unittest discover -s judge/tests -t . -p 'test_*.py' -v
-python3 -B -m unittest discover -s workflow/tests -t . -p 'test_*.py' -v
-python3 -B -m unittest discover -s testing/tests -t . -p 'test_*.py' -v
+python3 -B -m unittest discover -s tests/task -t . -p 'test_*.py' -v
+python3 -B -m unittest discover -s tests/judge -t . -p 'test_*.py' -v
+python3 -B -m unittest discover -s tests/workflow -t . -p 'test_*.py' -v
+python3 -B -m unittest discover -s tests/integration -t . -p 'test_*.py' -v
 ```
 
 Recipe 测试由脚本按目录发现。需要单独调试某个文件时，先进入对应测试目录，或使用 `unittest` 的 `discover -s`，不要把 recipe 名写成公共脚本默认值。
@@ -82,8 +82,8 @@ Recipe 测试由脚本按目录发现。需要单独调试某个文件时，先�
 
 默认测试不调用 Agent 模型。需要验证 SLA、路由和受保护回执时，运行：
 
-- [原生 CPU Goal](../workflow/README.md#run-the-native-cpu-goal)
-- [两阶段 CPU 训练](../workflow/README.md#run-both-training-skills-on-cpu)
+- [原生 CPU Goal](../goal/workflow/README.md#run-the-native-cpu-goal)
+- [两阶段 CPU 训练](../goal/workflow/README.md#run-both-training-skills-on-cpu)
 
 两条路径都只产生 `local_fixture` 回执。它们不验证领域 Skill 的实际正确性，也不证明真实 provider、sandbox、scheduler 或 GPU 环境可用。
 

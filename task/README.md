@@ -6,7 +6,7 @@ For the procedure and container inputs, see the [GigaBrain 0.7 runbook](../recip
 `preflight` performs the same validation without training or output writes. `verify --frozen RUN` checks a published freeze and its live input identities.
 `scripts/run.sh target --frozen RUN --binding BINDING --output NEW_EVIDENCE` runs the trusted TARGET collector on the bound GPU allocation and publishes protected `official_target` evidence.
 Success exits 0. Invalid, unbound, failed, incomplete, or changed inputs exit 2 with `BLOCKED` on stderr.
-Workflow commands live in `../workflow/`; this CLI only prepares and verifies tasks.
+Workflow commands live in `../goal/workflow/`; this CLI only prepares and verifies tasks.
 
 The CLI requires Python 3.10 or newer and the dependencies in `requirements.txt`.
 Local task fixtures require `evidence_kind: local_fixture` and `--allow-fixture`.
@@ -143,7 +143,7 @@ This prevents a recovery command from silently rerunning BASE after an ambiguous
 
 `staged-inputs.json` records the expanded stages, checks, and TARGET constraint.
 Verify requires the same schema version in `task.yaml`, `freeze.json`, `staged-inputs.json`, and `baseline/summary.json`. It also requires an exact preparation tool digest match. Verify an older freeze with the exact tool revision that produced it. Do not rewrite historical freezes.
-Judge receipts live in `../judge/`. Workflow generation lives in `../workflow/`.
+Judge receipts live in `../judge/`. Workflow generation lives in `../goal/workflow/`.
 There is no placeholder `workflow.json` that could be mistaken for an executable Workflow.
 `GOAL.md` is generated from the expanded contract, not separately maintained rules.
 
@@ -189,7 +189,7 @@ Both list lengths must equal the frozen `budget.gpus` and `training.world_size`.
 `repetitions.functional` and `repetitions.data` are exactly one. `repetitions.numerics` must equal the frozen `comparison.target_repetitions`.
 The candidate ID is an owner-assigned identity and is bound to the candidate tree by both `path` and `sha256`.
 
-The Task uses the smaller of the frozen wall limit and GPU seconds divided by allocated GPUs. The [Workflow bridge](../workflow/README.md#formal-target-workflow) also supplies `MODELADAPTER_TARGET_DEADLINE` as an absolute Unix timestamp to shorten the window to the remaining allowance. The supervisor enforces that cutoff independently of Workflow polling. Standalone callers must account for previous allocations themselves.
+The Task uses the smaller of the frozen wall limit and GPU seconds divided by allocated GPUs. The [Workflow bridge](../goal/workflow/README.md#formal-target-workflow) also supplies `MODELADAPTER_TARGET_DEADLINE` as an absolute Unix timestamp to shorten the window to the remaining allowance. The supervisor enforces that cutoff independently of Workflow polling. Standalone callers must account for previous allocations themselves.
 
 Before the collector runs, `task.runner.check_gpu_launch` writes `gpu-guard.json` and rejects busy, mismapped, or undersized GPUs.
 The collector runs in `task.gpu_sandbox.GpuSandbox` with every selected `/dev/nvidia<N>` and auxiliary NVIDIA control nodes.
@@ -211,7 +211,7 @@ This command establishes the protected TARGET evidence path. The checked-in test
 From the repository root, run the v2 round trips and rejection tests:
 
 ```sh
-python3 -B -m unittest discover -s task/tests -t . -p 'test_task_contract_v2.py' -v
+python3 -B -m unittest discover -s tests/task -t . -p 'test_task_contract_v2.py' -v
 ```
 
 The tests create independent local inputs and run `scripts/run.sh preflight --task TASK --output NEW_RUN --allow-fixture`, then `scripts/run.sh prepare` with the same arguments, then `scripts/run.sh verify --frozen NEW_RUN`. The collectors run as real CPU subprocesses. The results establish fixture behavior only, not GPU behavior, TARGET equivalence, or formal acceptance.

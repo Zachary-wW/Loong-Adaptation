@@ -52,10 +52,12 @@ gpu_count: 8
 
 ## 2. 只读检查
 
+示例把本地准备和交付文件放在 `runs/001/`，每次运行换一个新编号。正式冻结、TARGET 和 Judge 证据使用部署方指定的独立受保护目录。
+
 ```sh
 python3 -m goal inspect \
   --input model-input.yaml \
-  --output inspection-001
+  --output runs/001/inspection
 ```
 
 命令成功时退出 `0`，标准输出是结果 JSON。输出目录包含：
@@ -81,19 +83,19 @@ python3 -m goal inspect \
 - GPU、次数、墙钟、GPU-hours 和修复轮数。
 - 对阻塞问题的回答，以及预算和契约的 owner review 记录。
 
-模型入口、采集器、配置变换和阈值放到 recipe 或待修改候选中。公共 `task/`、`judge/`、`workflow/`、`goal/` 和 `delivery/` 不增加模型分支。
+模型入口、采集器、配置变换和阈值放到 recipe 或待修改候选中。公共 `task/`、`judge/`、`goal/workflow/`、`goal/` 和 `scripts/delivery/` 不增加模型分支。
 
 ```sh
 python3 -m goal formulate \
-  --inspection inspection-001 \
+  --inspection runs/001/inspection \
   --analysis analysis.yaml \
-  --output formulation-001
+  --output runs/001/formulation
 ```
 
 输出目录包含：
 
 ```text
-formulation-001/
+runs/001/formulation/
   task.yaml
   task.sha256
   formulation.json
@@ -108,24 +110,24 @@ formulation-001/
 
 ```sh
 python3 -m task preflight \
-  --task formulation-001/task.yaml \
-  --output preflight-001
+  --task runs/001/formulation/task.yaml \
+  --output runs/001/preflight
 ```
 
 `preflight` 校验任务、路径、环境、入口、资产、预算和 GPU inventory，不发布正式 freeze。输出目录不可复用。
 
-BASE 准备使用同一个 task。
+BASE 准备使用同一个 task。先把 `FROZEN_DIR` 设为本次冻结使用的全新受保护目录绝对路径。
 
 ```sh
 python3 -m task prepare \
-  --task formulation-001/task.yaml \
-  --output frozen-001
+  --task runs/001/formulation/task.yaml \
+  --output "$FROZEN_DIR"
 ```
 
 `prepare` 从真实 BASE 入口采集冻结身份、样本计划、原始指标和产物。失败时不会发布 freeze，会保留 staging 目录和 `failure.json`。成功后可复核：
 
 ```sh
-python3 -m task verify --frozen frozen-001
+python3 -m task verify --frozen "$FROZEN_DIR"
 ```
 
 CPU 夹具只能使用 `evidence_kind: local_fixture` 和 `--allow-fixture`。它不执行真实 BASE，也不能作为正式运行。
@@ -146,21 +148,21 @@ CPU 夹具只能使用 `evidence_kind: local_fixture` 和 `--allow-fixture`。�
 
 ## 6. 运行检查
 
-正式 Workflow 使用新的 run ID、Judge 私有根目录绝对路径和[已配置的 TARGET bridge](../workflow/README.md#formal-target-workflow)。先核对 Clawo URL、受保护 token、collector、写入范围和两个角色的证据目录。Workflow 在首次 Goal 前创建 `run.json` 并记录初始快照，随后按当前候选自动绑定 TARGET 和 Judge 尝试。
+正式 Workflow 使用新的 run ID、Judge 私有根目录绝对路径和[已配置的 TARGET bridge](../goal/workflow/README.md#formal-target-workflow)。先核对 Clawo URL、受保护 token、collector、写入范围和两个角色的证据目录。Workflow 在首次 Goal 前创建 `run.json` 并记录初始快照，随后按当前候选自动绑定 TARGET 和 Judge 尝试。
 
 ```sh
-python3 -m workflow start \
+python3 -m goal.workflow start \
   --root RUN_ROOT \
   --run-id RUN_ID \
-  --frozen FROZEN \
+  --frozen "$FROZEN_DIR" \
   --config WORKFLOW_CONFIG
 ```
 
 同一运行用以下命令观察和恢复。
 
 ```sh
-python3 -m workflow status --root RUN_ROOT --run-id RUN_ID
-python3 -m workflow resume --root RUN_ROOT --run-id RUN_ID
+python3 -m goal.workflow status --root RUN_ROOT --run-id RUN_ID
+python3 -m goal.workflow resume --root RUN_ROOT --run-id RUN_ID
 ```
 
 Judge 需要受保护运行目录。命令只传身份引用。
@@ -183,13 +185,13 @@ python3 -m judge accept \
 
 ## 7. 生成正式 TARGET 证据
 
-使用正式 Workflow 时由 bridge 自动调用 Task，无需重复运行下面的命令。独立运行 Task 时，先确认批准的 GPU 分配、剩余预算、受保护 sandbox 和作业清理路径。Judge 只读已发布的 TARGET 证据。
+使用正式 Workflow 时由 bridge 自动调用 Task，无需重复运行下面的命令。独立运行 Task 时，先确认批准的 GPU 分配、剩余预算、受保护 sandbox 和作业清理路径。把 `TARGET_EVIDENCE_DIR` 设为新的受保护输出目录绝对路径。Judge 只读已发布的 TARGET 证据。
 
 ```sh
 python3 -m task target \
-  --frozen "$PWD/frozen-001" \
+  --frozen "$FROZEN_DIR" \
   --binding "$PWD/target-binding.json" \
-  --output "$PWD/official-target-001"
+  --output "$TARGET_EVIDENCE_DIR"
 ```
 
 运行前确认：
@@ -203,18 +205,18 @@ python3 -m task target \
 
 ## 8. 交付
 
-从冻结任务、受保护 TARGET、Judge run 和候选补丁生成可移植目录。
+从冻结任务、受保护 TARGET、Judge run 和候选补丁生成可移植目录。使用 Workflow 时，`TARGET_EVIDENCE_DIR` 取自受保护的 `run.json` 中的 `target.path`。
 
 ```sh
-python3 -m delivery export \
-  --frozen frozen-001 \
-  --target official-target-001 \
+python3 -m scripts.delivery export \
+  --frozen "$FROZEN_DIR" \
+  --target "$TARGET_EVIDENCE_DIR" \
   --judge-run JUDGE_RUN_DIR \
   --patch CANDIDATE.patch \
   --baseline INITIAL_TARGET_SNAPSHOT \
   --snapshot CANDIDATE_SNAPSHOT \
   --metadata review-metadata.json \
-  --output delivery-001
+  --output runs/001/delivery
 ```
 
 `--baseline` 指适配开始前的 LoongForge 工作树快照，`--frozen` 提供原生 BASE 证据。正式 Workflow 将初始摘要写入 `run.json.baseline_snapshot_digest` 并绑定到 Judge 回执。可从同一 Judge run 的 `snapshots/c-<baseline_snapshot_digest>/` 取得初始快照，从 `snapshots/<current_candidate.candidate_id>/` 取得 `--snapshot`。
@@ -224,10 +226,10 @@ python3 -m delivery export \
 输入来自已有归档时，也可以使用：
 
 ```sh
-python3 -m delivery replay \
+python3 -m scripts.delivery replay \
   --bundle ARCHIVE_ROOT \
   --metadata review-metadata.json \
-  --output delivery-001
+  --output runs/001/replay
 ```
 
 `delivery` 不导入证据包代码、不执行补丁内容，也不会启动训练。只有显式提供 BASE 和候选快照时，它才会在隔离临时目录中调用 `git apply` 做 linkage。发布成功仍可能是 `BLOCKED`，表示回放完成但证据不足。`READY` 还需要当前候选快照、冻结输入、已验证的补丁到候选映射和全部静态检查通过。
@@ -243,4 +245,4 @@ python3 -m delivery replay \
 | 作业提交状态不确定 | 先查询同一稳定键，核对作业和清理状态 |
 | 当前证据不足 | 保留历史记录，不把 `local_fixture` 或回放结果升级为正式验收 |
 
-更完整的记录格式、Runtime 保护条件和恢复规则见 [Task 参考](../task/README.md)、[Workflow 参考](../workflow/README.md)、[Judge 参考](../judge/README.md) 和[验收协议](contracts.md)。
+更完整的记录格式、Runtime 保护条件和恢复规则见 [Task 参考](../task/README.md)、[Workflow 参考](../goal/workflow/README.md)、[Judge 参考](../judge/README.md) 和[验收协议](contracts.md)。

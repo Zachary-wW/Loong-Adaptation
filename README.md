@@ -90,18 +90,18 @@ training_config: /path/to/native-model-source/configs/train.yaml
 gpu_count: 8
 ```
 
-执行只读检查。
+将上述输入保存为 `model-input.yaml`，在新的本地运行目录中保存检查和分析结果。
 
 ```sh
 python3 -m goal inspect \
   --input model-input.yaml \
-  --output inspection-001
+  --output runs/001/inspection
 ```
 
 成功时命令退出 `0`，并生成以下文件。
 
 ```text
-inspection-001/
+runs/001/inspection/
   inspection.json
   questions.yaml
   analysis.template.yaml
@@ -112,23 +112,23 @@ inspection-001/
 
 ```sh
 python3 -m goal formulate \
-  --inspection inspection-001 \
+  --inspection runs/001/inspection \
   --analysis analysis.yaml \
-  --output formulation-001
+  --output runs/001/formulation
 ```
 
 成功时会生成 `task.yaml`、`task.sha256`、`formulation.json` 和 `ADAPTATION_BRIEF.md`。此时只完成准备，没有运行 BASE、TARGET 或 GPU，`formal_acceptance` 仍为 `false`。
 
-下一步由任务所有者复核契约和预算，再运行预检与冻结。
+由任务所有者复核契约和预算。把 `FROZEN_DIR` 设为本次冻结使用的全新受保护目录绝对路径，再运行预检与冻结。
 
 ```sh
 python3 -m task preflight \
-  --task formulation-001/task.yaml \
-  --output preflight-001
+  --task runs/001/formulation/task.yaml \
+  --output runs/001/preflight
 
 python3 -m task prepare \
-  --task formulation-001/task.yaml \
-  --output frozen-001
+  --task runs/001/formulation/task.yaml \
+  --output "$FROZEN_DIR"
 ```
 
 `preflight` 不启动训练。`prepare` 会按契约执行或绑定 BASE，成功后才发布不可变 freeze。命令、字段和证据边界见 [Task 参考](task/README.md) 与 [接入指南](docs/onboarding.md)。
@@ -158,17 +158,17 @@ CPU 夹具回执始终带 `evidence_kind: local_fixture` 和 `formal_acceptance:
 
 ## Workflow 与 Judge 命令
 
-零 GPU 夹具使用 `local_fixture`。正式训练需要 v2 `official_base` 冻结、独立身份和 [TARGET bridge 配置](workflow/README.md#formal-target-workflow)。分用户部署使用 `transport: stdio`，Judge 和 launch 分别保管私有证据。启动、查询和恢复时使用同一个绝对路径 `RUN_ROOT` 和同一个 run ID。
+零 GPU 夹具使用 `local_fixture`。正式训练需要 v2 `official_base` 冻结、独立身份和 [TARGET bridge 配置](goal/workflow/README.md#formal-target-workflow)。分用户部署使用 `transport: stdio`，Judge 和 launch 分别保管私有证据。启动、查询和恢复时使用同一个绝对路径 `RUN_ROOT` 和同一个 run ID。
 
 ```sh
-python3 -m workflow start \
+python3 -m goal.workflow start \
   --root RUN_ROOT \
   --run-id RUN_ID \
-  --frozen FROZEN \
+  --frozen "$FROZEN_DIR" \
   --config WORKFLOW_CONFIG
 
-python3 -m workflow status --root RUN_ROOT --run-id RUN_ID
-python3 -m workflow resume --root RUN_ROOT --run-id RUN_ID
+python3 -m goal.workflow status --root RUN_ROOT --run-id RUN_ID
+python3 -m goal.workflow resume --root RUN_ROOT --run-id RUN_ID
 ```
 
 Judge 从受保护运行记录读取上下文。执行前设置 `MODELADAPTER_JUDGE_ROOT` 和 `MODELADAPTER_RUN_ID`。
@@ -184,22 +184,22 @@ python3 -m judge accept \
   --candidate-id CANDIDATE_ID
 ```
 
-详细参数、记录布局和恢复规则见 [Workflow 参考](workflow/README.md)、[Judge 参考](judge/README.md) 和 [验收协议](docs/contracts.md)。
+详细参数、记录布局和恢复规则见 [Workflow 参考](goal/workflow/README.md)、[Judge 参考](judge/README.md) 和 [验收协议](docs/contracts.md)。
 
 ## 生成交付目录
 
-`delivery export` 读取已有的 freeze、受保护 TARGET、Judge run 和候选补丁。回放不会导入证据包代码或启动训练。提供 `--baseline` 与 `--snapshot` 时，linkage 只在临时副本中应用补丁并执行静态指纹比较。
+`delivery export` 读取已有的 freeze、受保护 TARGET、Judge run 和候选补丁。`TARGET_EVIDENCE_DIR` 取自该 Judge run 的 `run.json` 中的 `target.path`。回放不会导入证据包代码或启动训练。提供 `--baseline` 与 `--snapshot` 时，linkage 只在临时副本中应用补丁并执行静态指纹比较。
 
 ```sh
-python3 -m delivery export \
-  --frozen FROZEN_DIR \
-  --target TARGET_EVIDENCE_DIR \
+python3 -m scripts.delivery export \
+  --frozen "$FROZEN_DIR" \
+  --target "$TARGET_EVIDENCE_DIR" \
   --judge-run JUDGE_RUN_DIR \
   --patch CANDIDATE.patch \
   --baseline INITIAL_TARGET_SNAPSHOT \
   --snapshot CANDIDATE_SNAPSHOT \
   --metadata REVIEW_METADATA.json \
-  --output delivery-001
+  --output runs/001/delivery
 ```
 
 `--baseline` 指适配开始前的 LoongForge 工作树快照，`--frozen` 提供原生 BASE 证据。正式 Workflow 将初始摘要写入 `run.json.baseline_snapshot_digest` 并绑定到 Judge 回执。可从同一 Judge run 的 `snapshots/c-<baseline_snapshot_digest>/` 取得初始快照，从 `snapshots/<current_candidate.candidate_id>/` 取得 `--snapshot`。
@@ -220,7 +220,7 @@ recipes/my-model/
   tests/                    # CPU 夹具和契约测试
 ```
 
-公共模块只通过任务契约加载案例结果。`recipes/` 可以引用模型名、包名、阈值和专属入口，`task/`、`judge/`、`workflow/`、`goal/` 和 `delivery/` 不导入案例代码，也不按模型名分支。
+公共模块只通过任务契约加载案例结果。`recipes/` 可以引用模型名、包名、阈值和专属入口，`task/`、`judge/`、`goal/workflow/`、`goal/` 和 `scripts/delivery/` 不导入案例代码，也不按模型名分支。
 
 完整的接入顺序、检查点和本文档中没有覆盖的环境细节见 [新模型接入](docs/onboarding.md)。
 
@@ -247,19 +247,30 @@ CPU 测试不启动 Agent、GPU 或真实训练。Linux 上的 namespace 测试�
 
 ## 仓库结构
 
-| 路径 | 职责 |
-| --- | --- |
-| [`skills/`](skills/README.md) | 模型适配、精度对齐和 Eval 接入的领域方法 |
-| `task/` | 契约 Schema、Preflight、BASE Freeze、TARGET 证据 |
-| `workflow/` | Clawo 编排、候选快照、修复分流和恢复 |
-| `judge/` | 独立检查和回执 |
-| `goal/` | 只读源码检查与确定性任务生成 |
-| `delivery/` | 离线证据回放和交付打包 |
-| `recipes/` | 可选的模型案例包 |
-| `testing/` | 共享 CPU 夹具、边界检查和集成测试 |
-| `docs/` | 接入、验证、协议和参考记录 |
+接入模型时先看 [接入指南](docs/onboarding.md)、[领域 Skill](skills/README.md) 和对应的 `recipes/<model>/`。公共命令从仓库根目录执行。
 
-根目录 `skills/` 是唯一来源。`.agents/skills/*` 只是发现链接。
+```text
+goal/       任务生成与 Clawo 编排（workflow/）
+task/       BASE 冻结与 TARGET 证据采集
+judge/      独立验收与回执
+skills/     适配、精度和 Eval 方法
+recipes/    模型配置、采集器和专属测试
+scripts/    命令脚本与离线交付工具（delivery/）
+tests/      公共测试和 CPU 夹具
+docs/       接入与验收指南
+```
+
+| 环节 | 入口 | 主要产物 |
+| --- | --- | --- |
+| 生成任务 | [`python3 -m goal`](goal/) | 输入清单、待确认问题、任务契约 |
+| 采集与冻结 | [`python3 -m task`](task/README.md) | BASE 冻结记录、TARGET 原始证据 |
+| 编排适配 | [`python3 -m goal.workflow`](goal/workflow/README.md) | Clawo 运行、候选快照和修复记录 |
+| 独立验收 | [`python3 -m judge`](judge/README.md) | 各项检查和最终回执 |
+| 回放与交付 | [`python3 -m scripts.delivery`](scripts/delivery/README.md) | 比较报告、补丁和证据清单 |
+
+从旧版迁移时，Workflow 和 Delivery 的模块名分别改为 `goal.workflow` 和 `scripts.delivery`，原有子命令和参数沿用。运行中的作业绑定原入口路径和源码摘要，请在原 checkout 完成。新部署需同步更新 [TARGET bridge](goal/workflow/README.md#formal-target-workflow) 的启动模块与文件路径。
+
+`.agents/skills/` 只提供发现链接，修改 Skill 时编辑 [`skills/`](skills/README.md)。本地输出按运行编号存入 `runs/`，核查日志放入 `.audit/`，两处都由 Git 忽略。正式证据使用独立受保护目录。
 
 ## 范围与限制
 

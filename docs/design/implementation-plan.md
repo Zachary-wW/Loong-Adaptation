@@ -16,13 +16,19 @@ ModelAdapter-Agent 把一次 LoongForge 模型适配拆成准备、冻结、执�
 | --- | --- | --- |
 | `goal/` | 只读检查、问题记录、确定性任务生成 | 启动训练、冻结任务、签发回执 |
 | `task/` | 契约校验、BASE、Freeze、TARGET 证据 | 编辑候选、判断业务是否修复 |
-| `workflow/` | Clawo 编排、候选快照、路由和恢复 | 复制 Clawo 状态机、启动模型训练 |
+| `goal/workflow/` | Clawo 编排、候选快照、路由和恢复 | 复制 Clawo 状态机、启动模型训练 |
 | `judge/` | Functional、Data、Numerics、Integrity、Final Contract | 修改候选、启动 collector 或 GPU |
-| `delivery/` | 读取已有证据并生成交付目录 | 执行证据包代码、应用补丁、重新验收 |
+| `scripts/delivery/` | 回放已有证据，在临时副本验证补丁并生成交付目录 | 执行证据包代码、改写工作树、重新验收 |
 | `skills/` | 适配、精度和 Eval 的领域方法 | 写入某个模型的默认入口或阈值 |
 | `recipes/` | 一个模型的环境、入口、采集和判据 | 被公共模块导入或按模型名分支 |
 
 仓库外还依赖任务所有者提供的 Python 环境、模型权重、数据集、GPU、容器、sandbox、调度器和受保护存储。这些设施是运行前提，不是本仓库自动提供的默认能力。
+
+## 目录约定
+
+`goal/` 放任务生成入口和 Clawo 编排。子包 `goal/workflow/` 负责运行与恢复，`task/` 和 `judge/` 分别负责证据采集和独立验收。离线回放与打包工具放在 `scripts/delivery/`。运行时从仓库根目录使用 `python3 -m goal.workflow` 和 `python3 -m scripts.delivery`。
+
+公共测试统一放在 `tests/`，按 Task、Judge、Workflow 和跨模块集成分组。模型测试随 `recipes/<model>/tests/` 一起维护。新增公共测试无需修改 `scripts/test.sh`。本地检查输出和交付回放按运行编号归入 `runs/`，审计日志放入 `.audit/`，两者都不提交。
 
 ## 数据流
 
