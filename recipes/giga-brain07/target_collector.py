@@ -20,6 +20,7 @@ the collector (the Task wrapper writes ``invocation.json`` itself).
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import math
 import os
@@ -81,15 +82,11 @@ TRITON_TOOL_ENV = {
 
 SAMPLE_ID_RE = re.compile(r"^episode:-?\d+:frame:-?\d+$")
 
-# The candidate model's loss dict contains these non-metric components; the
-# trainer's native backward scalar is their sum (see model/giga_brain07/loss.py
-# and trainers/finetune_trainer.py).  ``total_loss`` wins when it is logged.
-GIGABRAIN_LOSS_KEYS = ("diffusion_loss", "llm_loss", "traj_loss")
+TARGET_OBSERVATION_ENV = "MODELADAPTER_TARGET_OBSERVATION_DIR"
+TARGET_OBSERVATION_DIRNAME = "target-observations"
 
 ACTION_HORIZON = 50
 ACTION_DIM = 32
-
-_MISSING = object()
 
 
 class CollectorError(RuntimeError):
@@ -607,6 +604,14 @@ def _values(value: Any) -> list[Any]:
     return [value]
 
 
+def _sampler_index(value: Any) -> int:
+    if hasattr(value, "item"):
+        value = value.item()
+    if type(value) is not int or value < 0:
+        raise CollectorError(f"sampler index must be a non-negative integer, got {value!r}")
+    return value
+
+
 def _sample_from_batch(
     batch: dict[str, Any], torch: Any, expected_shape: tuple[int, int, int]
 ) -> list[str]:
@@ -634,63 +639,69 @@ def _sample_from_batch(
 def _data(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
     training = _training(contract)
     samples = _sample_ids(contract)
-    wanted = samples["0"]
     world_size = _integer(training.get("world_size"), "training.world_size", minimum=1)
     micro_batch = _integer(
         training.get("micro_batch_size"), "training.micro_batch_size", minimum=1
     )
+    seed = _integer(training.get("seed"), "training.seed", minimum=0)
     context = _native_context(contract, snapshot, output / "work" / "data")
 
-    observed: list[str] = []
+    observed: dict[str, list[str]] = {}
     expected_shape = (micro_batch, ACTION_HORIZON, ACTION_DIM)
-    if world_size == 1:
-        batches = (batch for _, batch in zip(range(len(wanted)), context.loader))
-    else:
-        # The CPU probe must observe the same rank-0 shard the distributed
-        # trainer will use.  DistributedContext initializes a single-replica
-        # loader on CPU, so construct the native sampler with the frozen world
-        # size and materialize only rank 0 for the sample assertion.
-        from loongforge.embodied.data.datasets.giga_brain07.samplers import (
-            GigaBrain07Sampler,
-        )
+    # DistributedContext initializes a single-replica loader on CPU. Construct
+    # each native sampler shard explicitly so every rank in the frozen plan is
+    # observed, not inferred from rank 0.
+    from loongforge.embodied.data.datasets.giga_brain07.samplers import (
+        GigaBrain07Sampler,
+    )
 
+    for rank in range(world_size):
+        wanted = samples[str(rank)]
         sampler = GigaBrain07Sampler(
             len(context.loader.dataset),
             batch_size=micro_batch,
             num_replicas=world_size,
-            rank=0,
+            rank=rank,
             shuffle=True,
-            seed=_integer(training.get("seed"), "training.seed", minimum=0),
+            seed=seed,
             drop_last=False,
         )
         iterator = iter(sampler)
 
-        def rank_zero_batches():
-            for _ in range(len(wanted) // micro_batch):
+        rank_observed: list[str] = []
+        for _ in range(len(wanted) // micro_batch):
+            try:
                 indices = [next(iterator) for _ in range(micro_batch)]
-                items = [context.loader.dataset[index] for index in indices]
-                yield {
-                    "action": context.torch.stack(
-                        [item["action"] for item in items]
-                    ),
-                    "debug_episode_index": [
-                        int(item["debug_episode_index"]) for item in items
-                    ],
-                    "debug_frame_index": [
-                        int(item["debug_frame_index"]) for item in items
-                    ],
-                }
+            except StopIteration as exc:
+                raise CollectorError(
+                    f"rank {rank} sampler ended before the frozen sample window"
+                ) from exc
+            items = [
+                context.loader.dataset[_sampler_index(index)]
+                for index in indices
+            ]
+            batch = {
+                "action": context.torch.stack(
+                    [item["action"] for item in items]
+                ),
+                "debug_episode_index": [
+                    int(item["debug_episode_index"]) for item in items
+                ],
+                "debug_frame_index": [
+                    int(item["debug_frame_index"]) for item in items
+                ],
+            }
+            rank_observed.extend(
+                _sample_from_batch(batch, context.torch, expected_shape)
+            )
 
-        batches = rank_zero_batches()
-
-    for batch in batches:
-        observed.extend(_sample_from_batch(batch, context.torch, expected_shape))
-
-    if observed != wanted:
-        raise CollectorError(
-            "dataloader samples do not match contract.training.sample_ids_by_rank['0']: "
-            f"expected {wanted}, got {observed}"
-        )
+        if rank_observed != wanted:
+            raise CollectorError(
+                f"rank {rank} dataloader samples do not match "
+                f"contract.training.sample_ids_by_rank[{str(rank)!r}]: "
+                f"expected {wanted}, got {rank_observed}"
+            )
+        observed[str(rank)] = rank_observed
 
     payload = {
         "builder": type(context.data_cfg).__name__,
@@ -698,7 +709,7 @@ def _data(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
     }
     _require_observed(payload, DATA_EXPECTED, "data")
     _write_json(output / "data.json", payload)
-    _write_json(output / "samples.json", samples)
+    _write_json(output / "samples.json", observed)
     print(
         "data evidence: " + json.dumps(payload, sort_keys=True),
         flush=True,
@@ -775,6 +786,9 @@ def _training_environment(
         "TRANSFORMERS_OFFLINE": "1",
         "NO_ALBUMENTATIONS_UPDATE": "1",
         "LOONGFORGE_PATH": str(snapshot.resolve()),
+        TARGET_OBSERVATION_ENV: str(
+            output / "work" / TARGET_OBSERVATION_DIRNAME
+        ),
         "OUTPUT_DIR": str(output / "train"),
         "TENSORBOARD_DIR": str(output / "train" / "tensorboard"),
         "TRAIN_ITERS": str(steps),
@@ -927,189 +941,322 @@ def _write_numerics_error(
     _write_json(output / "numerics-error.json", payload)
 
 
-def _find_raw_metrics(root: Path) -> Path:
-    direct = root / "metrics.jsonl"
-    if direct.is_file():
-        return direct
-    matches = sorted(root.rglob("metrics.jsonl"))
-    if len(matches) == 1:
-        return matches[0]
-    if not matches:
-        raise CollectorError(f"raw trainer metrics.jsonl not found under {root}")
-    raise CollectorError(
-        f"ambiguous raw trainer metrics files under {root}: {[str(p) for p in matches]}"
-    )
-
-
-def _read_jsonl(path: Path) -> list[Any]:
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
-        raise CollectorError(f"cannot read raw metrics at {path}: {exc}") from exc
-    rows = []
-    for number, line in enumerate(lines, 1):
-        if not line.strip():
-            continue
-        # The trainer's metrics dict includes diagnostic metric/* entries that
-        # are legitimately NaN (for example metric/diff_loss_emb_0).  Parse the
-        # raw line permissively; the selected loss is checked for finiteness
-        # separately below.  Published evidence never contains NaN/Inf.
-        try:
-            rows.append(json.loads(line))
-        except ValueError as exc:
-            raise CollectorError(f"invalid JSON in {path}:{number}: {exc}") from exc
-    return rows
-
-
-def _first_present(row: dict[str, Any], key: str) -> Any:
-    if key in row:
-        return row[key]
-    metrics = row.get("metrics")
-    if isinstance(metrics, dict) and key in metrics:
-        return metrics[key]
-    return _MISSING
-
-
-def _raw_total_loss(row: dict[str, Any]) -> float:
-    value = _first_present(row, "total_loss")
-    if value is not _MISSING:
-        return _number(value, "raw metrics total_loss")
-
-    # GigaBrain does not log an aggregate total_loss in every revision.  The
-    # native backward scalar is the sum of the non-metric component losses
-    # produced by model/giga_brain07/loss.py.
-    components = []
-    for key in GIGABRAIN_LOSS_KEYS:
-        value = _first_present(row, key)
-        if value is not _MISSING:
-            components.append(_number(value, f"raw metrics {key}"))
-    if components:
-        return sum(components)
-
-    value = _first_present(row, "action_loss")
-    if value is not _MISSING:
-        return _number(value, "raw metrics action_loss")
-
-    raise CollectorError(
-        "raw metrics row has no supported loss scalar "
-        "(total_loss/diffusion_loss/action_loss)"
-    )
-
-
-LOSS_LINE_RE = re.compile(r"\[rank (\d+)\]\[step (\d+)\] (.+)$")
-
-
-def _loss_tokens(line: str) -> dict[str, float]:
-    values: dict[str, float] = {}
-    for token in line.split():
-        if "=" not in token:
-            continue
-        name, raw = token.split("=", 1)
-        if not name or "loss" not in name:
-            continue
-        try:
-            values[name] = float(raw)
-        except ValueError as exc:
-            raise CollectorError(
-                f"invalid {name} value in rank loss log: {raw!r}"
-            ) from exc
-    if not values:
-        raise CollectorError("rank loss log line contains no loss scalar")
-    return values
-
-
-def _rank_log_losses(path: Path, rank: int, steps: int) -> list[float]:
-    try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError as exc:
-        raise CollectorError(f"cannot read rank loss log at {path}: {exc}") from exc
-    found: dict[int, float] = {}
-    for line in lines:
-        # The trainer prefixes its warning-level rank lines with a timestamp
-        # and "[WARNING]", so match the stable suffix rather than line start.
-        match = LOSS_LINE_RE.search(line)
-        if match is None or int(match.group(1)) != rank:
-            continue
-        raw_step = int(match.group(2))
-        if not 1 <= raw_step <= steps:
-            raise CollectorError(
-                f"rank {rank} loss log step {raw_step} is outside 1..{steps}"
-            )
-        if raw_step in found:
-            raise CollectorError(
-                f"rank {rank} loss log contains duplicate step {raw_step}"
-            )
-        found[raw_step] = _raw_total_loss(_loss_tokens(match.group(3)))
-    if sorted(found) != list(range(1, steps + 1)):
+def _observed_loss(value: Any, source: str) -> int | float:
+    if type(value) not in (int, float):
         raise CollectorError(
-            f"rank {rank} loss log must contain exactly steps 1..{steps}, "
-            f"got {sorted(found)}"
+            f"{source} must be the numeric scalar passed to native backward"
         )
-    return [found[step] for step in range(1, steps + 1)]
+    result = float(value)
+    if not math.isfinite(result):
+        raise CollectorError(f"{source} must be finite")
+    return value
 
 
-def _convert_metrics(
-    raw_path: Path,
-    output_path: Path,
-    training: dict[str, Any],
-    *,
-    rank_logs: dict[int, Path] | None = None,
-) -> None:
+def _first_mismatch(observed: Any, expected: Any, path: str = "training") -> str:
+    if isinstance(observed, dict) and isinstance(expected, dict):
+        if observed.keys() != expected.keys():
+            missing = sorted(expected.keys() - observed.keys())
+            extra = sorted(observed.keys() - expected.keys())
+            return f"{path} keys (missing={missing}, extra={extra})"
+        for key in sorted(expected):
+            mismatch = _first_mismatch(observed[key], expected[key], f"{path}.{key}")
+            if mismatch:
+                return mismatch
+        return ""
+    if observed != expected:
+        return f"{path} (observed={observed!r}, expected={expected!r})"
+    return ""
+
+
+def _observed_asset(
+    value: Any,
+    source: str,
+    contract_asset: dict[str, Any],
+) -> tuple[str, str]:
+    if not isinstance(value, dict) or set(value) != {"path", "sha256"}:
+        raise CollectorError(
+            f"{source} must contain exactly the observed path and sha256"
+        )
+    raw_path = value["path"]
+    recorded_sha = _text(value["sha256"], f"{source}.sha256")
+    observed_path = Path(_text(raw_path, f"{source}.path")).resolve()
+    expected_path = Path(
+        _text(contract_asset.get("path"), f"{source}.contract_path")
+    ).resolve()
+    if observed_path != expected_path:
+        raise CollectorError(
+            f"{source} path drift: observed {observed_path}, expected {expected_path}"
+        )
+    expected_sha = _text(contract_asset.get("sha256"), f"{source}.contract_sha256")
+    if recorded_sha != expected_sha:
+        raise CollectorError(
+            f"{source} fingerprint drift: observed {recorded_sha}, "
+            f"expected {expected_sha}"
+        )
+    return str(observed_path), expected_sha
+
+
+def _observation_paths(directory: Path, world_size: int) -> dict[int, Path]:
+    if directory.is_symlink() or not directory.is_dir():
+        raise CollectorError(
+            f"target observation directory is missing or not a regular directory: "
+            f"{directory}"
+        )
+    expected = {
+        rank: directory / f"rank-{rank:04d}.json" for rank in range(world_size)
+    }
+    actual = {entry.name for entry in directory.iterdir()}
+    expected_names = {path.name for path in expected.values()}
+    if actual != expected_names:
+        missing = sorted(expected_names - actual)
+        extra = sorted(actual - expected_names)
+        raise CollectorError(
+            "target rank observation set differs from the frozen world: "
+            f"missing={missing}, extra={extra}"
+        )
+    for rank, path in expected.items():
+        if path.is_symlink() or not path.is_file():
+            raise CollectorError(f"target rank {rank} observation is not a regular file")
+    return expected
+
+
+def _observed_artifacts(
+    contract: dict[str, Any], directory: Path
+) -> tuple[
+    dict[str, list[str]],
+    dict[str, Any],
+    dict[str, str],
+    list[dict[str, Any]],
+]:
+    training = _training(contract)
+    world_size = _integer(training.get("world_size"), "training.world_size", minimum=1)
     steps = _integer(training.get("steps"), "training.steps", minimum=1)
     start_step = _integer(training.get("start_step"), "training.start_step", minimum=0)
-    world_size = _integer(training.get("world_size"), "training.world_size", minimum=1)
-    rows = _read_jsonl(raw_path)
-    if len(rows) != steps:
-        raise CollectorError(
-            f"raw rank-0 trainer metrics must contain exactly {steps} rows, got {len(rows)}"
+    micro_batch = _integer(
+        training.get("micro_batch_size"), "training.micro_batch_size", minimum=1
+    )
+    grad_accum = _integer(
+        training.get("gradient_accumulation_steps"),
+        "training.gradient_accumulation_steps",
+        minimum=1,
+    )
+    contract_samples = _sample_ids(contract)
+    contract_assets = _assets(contract)
+    expected_training = copy.deepcopy(training)
+    del expected_training["sample_ids_by_rank"]
+    expected_steps = list(range(start_step, start_step + steps))
+    per_step_samples = micro_batch * grad_accum
+
+    observed_samples: dict[str, list[str]] = {}
+    observed_training: dict[str, Any] | None = None
+    observed_asset_hashes: dict[str, str] | None = None
+    metric_rows: list[dict[str, Any]] = []
+    for rank, path in _observation_paths(directory, world_size).items():
+        observation = _mapping(
+            _read_json(path, f"target rank {rank} observation"),
+            f"target rank {rank} observation",
         )
-
-    rank_values: dict[int, list[float]] = {0: []}
-    for index, raw_row in enumerate(rows):
-        row = _mapping(raw_row, f"raw metrics row {index + 1}")
-        raw_step = row.get("step", row.get("iteration"))
-        raw_step = _integer(raw_step, f"raw metrics row {index + 1} step")
-        if raw_step != index + 1:
+        _reject_nonfinite(observation, f"target rank {rank} observation")
+        expected_fields = {
+            "schema_version",
+            "rank",
+            "world_size",
+            "training",
+            "assets",
+            "steps",
+        }
+        if set(observation) != expected_fields:
             raise CollectorError(
-                "raw trainer steps must be 1-based and consecutive: "
-                f"expected {index + 1}, got {raw_step}"
+                f"target rank {rank} observation fields differ: "
+                f"observed {sorted(observation)}, expected {sorted(expected_fields)}"
             )
-        rank_values[0].append(_raw_total_loss(row))
-
-    for rank in range(1, world_size):
-        if rank_logs is None or rank not in rank_logs:
+        if observation["schema_version"] != 1:
             raise CollectorError(
-                f"raw metrics for rank {rank} are missing; the rank loss log is required"
+                f"target rank {rank} schema_version must be 1"
             )
-        rank_values[rank] = _rank_log_losses(rank_logs[rank], rank, steps)
+        observed_rank = _integer(
+            observation["rank"], f"target rank {rank}.rank", minimum=0
+        )
+        observed_world = _integer(
+            observation["world_size"],
+            f"target rank {rank}.world_size",
+            minimum=1,
+        )
+        if observed_rank != rank or observed_world != world_size:
+            raise CollectorError(
+                f"target rank {rank} identity drift: "
+                f"observed rank/world={observed_rank}/{observed_world}"
+            )
 
-    converted: list[dict[str, Any]] = []
-    for step in range(steps):
-        for rank in range(world_size):
-            converted.append(
+        rank_training = _mapping(
+            observation["training"], f"target rank {rank}.training"
+        )
+        mismatch = _first_mismatch(rank_training, expected_training)
+        if mismatch:
+            raise CollectorError(
+                f"target rank {rank} training drift at {mismatch}"
+            )
+        if observed_training is None:
+            observed_training = rank_training
+        elif rank_training != observed_training:
+            mismatch = _first_mismatch(rank_training, observed_training, "rank_training")
+            raise CollectorError(
+                f"target rank {rank} training differs from rank 0 at {mismatch}"
+            )
+
+        rank_assets = _mapping(observation["assets"], f"target rank {rank}.assets")
+        if rank_assets.keys() != contract_assets.keys():
+            raise CollectorError(
+                f"target rank {rank} asset identities differ from the contract: "
+                f"observed {sorted(rank_assets)}, expected {sorted(contract_assets)}"
+            )
+        rank_asset_hashes = {
+            name: _observed_asset(
+                rank_assets[name],
+                f"target rank {rank}.assets.{name}",
+                _mapping(contract_assets[name], f"contract.assets.{name}"),
+            )[1]
+            for name in contract_assets
+        }
+        if observed_asset_hashes is None:
+            observed_asset_hashes = rank_asset_hashes
+        elif rank_asset_hashes != observed_asset_hashes:
+            raise CollectorError(
+                f"target rank {rank} asset fingerprints differ from rank 0"
+            )
+
+        raw_steps = observation["steps"]
+        if not isinstance(raw_steps, list):
+            raise CollectorError(f"target rank {rank}.steps must be a list")
+        if len(raw_steps) != steps:
+            raise CollectorError(
+                f"target rank {rank} must report exactly {steps} completed steps, "
+                f"got {len(raw_steps)}"
+            )
+        rank_samples: list[str] = []
+        seen_steps: set[int] = set()
+        for index, raw_step in enumerate(raw_steps):
+            record = _mapping(
+                raw_step, f"target rank {rank}.steps[{index}]"
+            )
+            record_fields = {
+                "step",
+                "sample_ids",
+                "total_loss",
+                "optimizer_step_completed",
+            }
+            if set(record) != record_fields:
+                raise CollectorError(
+                    f"target rank {rank} step {index} fields differ: "
+                    f"observed {sorted(record)}, expected {sorted(record_fields)}"
+                )
+            step = _integer(
+                record["step"],
+                f"target rank {rank}.steps[{index}].step",
+                minimum=0,
+            )
+            if step != expected_steps[index]:
+                raise CollectorError(
+                    f"target rank {rank} step drift: observed {step}, "
+                    f"expected {expected_steps[index]}"
+                )
+            if step in seen_steps:
+                raise CollectorError(f"target rank {rank} duplicate step {step}")
+            seen_steps.add(step)
+            if record["optimizer_step_completed"] is not True:
+                raise CollectorError(
+                    f"target rank {rank} step {step} did not complete optimizer.step"
+                )
+            identities = record["sample_ids"]
+            if not isinstance(identities, list):
+                raise CollectorError(
+                    f"target rank {rank} step {step} sample_ids must be a list"
+                )
+            if len(identities) != per_step_samples:
+                raise CollectorError(
+                    f"target rank {rank} step {step} must consume "
+                    f"{per_step_samples} samples, got {len(identities)}"
+                )
+            for item_index, item in enumerate(identities):
+                identity = _text(
+                    item,
+                    f"target rank {rank} step {step} sample_ids[{item_index}]",
+                )
+                if not SAMPLE_ID_RE.match(identity):
+                    raise CollectorError(
+                        f"target rank {rank} step {step} has invalid sample id "
+                        f"{identity!r}"
+                    )
+                rank_samples.append(identity)
+            loss = _observed_loss(
+                record["total_loss"],
+                f"target rank {rank} step {step} total_loss",
+            )
+            metric_rows.append(
                 {
-                    # The logger emits one-based completed optimizer steps; the
-                    # contract window is zero-based.
-                    "step": start_step + step,
+                    "step": step,
                     "rank": rank,
-                    "metrics": {"total_loss": rank_values[rank][step]},
+                    "metrics": {"total_loss": loss},
                 }
             )
+        if rank_samples != contract_samples[str(rank)]:
+            raise CollectorError(
+                f"target rank {rank} consumed-sample drift: observed "
+                f"{rank_samples}, expected {contract_samples[str(rank)]}"
+            )
+        observed_samples[str(rank)] = rank_samples
 
-    text = "".join(
-        json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
-        for row in converted
-    )
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = output_path.with_name(f".{output_path.name}.tmp")
+    if observed_training is None or observed_asset_hashes is None:
+        raise CollectorError("target rank observations are empty")
+    metric_rows.sort(key=lambda row: (row["step"], row["rank"]))
+    return observed_samples, observed_training, observed_asset_hashes, metric_rows
+
+
+def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    try:
+        text = "".join(
+            json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            + "\n"
+            for row in rows
+        )
+    except (TypeError, ValueError) as exc:
+        raise CollectorError(f"cannot encode {path.name}: {exc}") from exc
+    tmp = path.with_name(f".{path.name}.tmp")
     tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, output_path)
+    os.replace(tmp, path)
+
+
+def _publish_observations(
+    contract: dict[str, Any], observation_dir: Path, output: Path
+) -> tuple[int, int]:
+    samples, observed_training, assets, metric_rows = _observed_artifacts(
+        contract, observation_dir
+    )
+    training = copy.deepcopy(observed_training)
+    training["sample_ids_by_rank"] = samples
+    effective = {"training": training, "assets": assets}
+
+    # Re-check the complete Judge-facing payload before creating any artifact.
+    expected_training = copy.deepcopy(_training(contract))
+    expected_training["sample_ids_by_rank"] = samples
+    expected_effective = {
+        "training": expected_training,
+        "assets": {key: value["sha256"] for key, value in _assets(contract).items()},
+    }
+    if effective != expected_effective:
+        mismatch = _first_mismatch(effective, expected_effective, "effective")
+        raise CollectorError(f"observed TARGET effective payload drift at {mismatch}")
+    if samples != _sample_ids(contract):
+        raise CollectorError("observed TARGET samples differ after validation")
+
+    _write_json(output / "samples.json", samples)
+    _write_json(output / "effective.json", effective)
+    _write_jsonl(output / "metrics.jsonl", metric_rows)
+    return len(metric_rows), sum(len(ids) for ids in samples.values())
 
 
 def _numerics(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
     training = _training(contract)
-    samples = _sample_ids(contract)
-    assets = _assets(contract)
     world_size = _integer(training.get("world_size"), "training.world_size", minimum=1)
     devices = _gpu_devices(world_size)
     script = (
@@ -1122,20 +1269,19 @@ def _numerics(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
     if not script.is_file():
         raise CollectorError(f"candidate training launcher does not exist: {script}")
 
-    command = [
-        "bash",
-        str(script),
-        "--gpus",
-        ",".join(devices),
-        "--",
-        "--loss-log-rank",
-        *[str(rank) for rank in range(world_size)],
-    ]
+    command = ["bash", str(script), "--gpus", ",".join(devices)]
     env = _training_environment(contract, snapshot, output, devices)
     output_train = output / "train"
     output_train.mkdir(parents=True, exist_ok=True)
     work = output / "work"
     work.mkdir(parents=True, exist_ok=True)
+    observation_dir = Path(env[TARGET_OBSERVATION_ENV])
+    try:
+        observation_dir.mkdir()
+    except OSError as exc:
+        raise CollectorError(
+            f"cannot create fresh target observation directory {observation_dir}: {exc}"
+        ) from exc
 
     code = _run_command(
         command,
@@ -1155,25 +1301,23 @@ def _numerics(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
         )
         raise CollectorError(f"native GigaBrain training exited with status {code}")
 
-    raw_metrics = _find_raw_metrics(output_train)
-    # Rank 0 writes the only trainer JSONL.  The remaining ranks emit their
-    # local loss lines through --loss-log-rank; the combined train.log is the
-    # protected source for those ranks.
-    _convert_metrics(
-        raw_metrics,
-        output / "metrics.jsonl",
-        training,
-        rank_logs={rank: output / "train.log" for rank in range(1, world_size)},
-    )
-    _write_json(output / "samples.json", samples)
-    effective = {
-        "training": contract["training"],
-        "assets": {key: value["sha256"] for key, value in assets.items()},
-    }
-    _write_json(output / "effective.json", effective)
+    try:
+        metric_count, sample_count = _publish_observations(
+            contract, observation_dir, output
+        )
+    except CollectorError as exc:
+        _write_numerics_error(
+            output,
+            "observations",
+            str(exc),
+            command=command,
+        )
+        raise
     print(
-        f"numerics evidence: {len(samples['0'])} samples, "
-        f"steps {training['start_step']}..{training['start_step'] + training['steps'] - 1}",
+        f"numerics evidence: {sample_count} consumed samples and "
+        f"{metric_count} rank/step losses over world_size {world_size}, "
+        f"steps {training['start_step']}.."
+        f"{training['start_step'] + training['steps'] - 1}",
         flush=True,
     )
 

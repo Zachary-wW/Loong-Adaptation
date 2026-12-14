@@ -863,7 +863,8 @@ def build_task(
         task["training"]["steps"] = window.steps
         del task["training"]["gradient_capture"], task["training"]["lr_capture"]
         task["metrics"] = {"total_loss": {"required": True, "semantics": (
-            "Unrounded scalar passed to native backward for each completed optimizer step on rank 0"
+            "Unrounded synchronized scalar passed to native backward for every completed "
+            "optimizer step on every rank"
         )}}
         task["comparison"] = {
             "base_repetitions": window.base_repetitions,

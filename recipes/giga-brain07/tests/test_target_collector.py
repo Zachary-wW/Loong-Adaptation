@@ -7,32 +7,34 @@ conversion without importing torch or launching the 3.5B model.
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "target_collector.py"
+CAPTURE_PATH = Path(__file__).resolve().parents[1] / "target_capture.py"
 
 _ORIGINAL_ENV = dict(os.environ)
 
 
-def _load_collector():
-    spec = importlib.util.spec_from_file_location(
-        "giga07_target_collector", MODULE_PATH
-    )
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load collector from {MODULE_PATH}")
+        raise RuntimeError(f"cannot load {name} from {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
 
-collector = _load_collector()
+collector = _load_module("giga07_target_collector", MODULE_PATH)
+target_capture = _load_module("giga07_target_capture", CAPTURE_PATH)
 os.environ.clear()
 os.environ.update(_ORIGINAL_ENV)
 
@@ -40,7 +42,11 @@ os.environ.update(_ORIGINAL_ENV)
 def _asset(root: Path, name: str) -> dict[str, str]:
     path = root / name
     path.write_text("fixture\n", encoding="utf-8")
-    return {"path": str(path), "sha256": "a" * 64, "version": "fixture"}
+    return {
+        "path": str(path),
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "version": "fixture",
+    }
 
 
 def _contract(root: Path, *, steps: int = 3, world_size: int = 1) -> dict:
@@ -163,7 +169,11 @@ class TargetCollectorMappingTest(unittest.TestCase):
             env["PATH"],
             "/usr/local/bin:/usr/local/cuda/bin:/usr/local/nvidia/bin:/usr/bin:/bin",
         )
-        self.assertEqual(env["PYTHONPATH"], str(self.root))
+        self.assertEqual(env["PYTHONPATH"], str(self.root.resolve()))
+        self.assertEqual(
+            env[collector.TARGET_OBSERVATION_ENV],
+            str(self.output / "work" / collector.TARGET_OBSERVATION_DIRNAME),
+        )
         self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "0")
         self.assertEqual(env["TRAIN_ITERS"], "3")
         self.assertEqual(env["SAVE_INTERVAL"], "0")
@@ -233,161 +243,407 @@ class TargetCollectorMappingTest(unittest.TestCase):
                 collector._gpu_devices(2)
 
 
-class TargetCollectorMetricsTest(unittest.TestCase):
+class _FakeAction:
+    def __init__(self, shape):
+        self.shape = shape
+
+
+class _FakeFinite:
+    def all(self):
+        return True
+
+
+class _FakeTorch:
+    @staticmethod
+    def stack(items):
+        return _FakeAction((len(items), 50, 32))
+
+    @staticmethod
+    def isfinite(value):
+        return _FakeFinite()
+
+
+class _FakeDataset:
+    def __init__(self, identities):
+        self.identities = identities
+
+    def __len__(self):
+        return len(self.identities)
+
+    def __getitem__(self, index):
+        episode, frame = self.identities[index]
+        return {
+            "action": _FakeAction((50, 32)),
+            "debug_episode_index": episode,
+            "debug_frame_index": frame,
+        }
+
+
+class GigaBrain07Sampler:
+    ranks = []
+    wrong_rank_one = False
+
+    def __init__(self, size, *, batch_size, num_replicas, rank, shuffle, seed, drop_last):
+        self.rank = rank
+        self.ranks.append(rank)
+
+    def __iter__(self):
+        if self.rank == 0:
+            return iter([0, 1, 2])
+        if self.wrong_rank_one:
+            return iter([6, 7, 8])
+        return iter([3, 4, 5])
+
+
+class GigaBrain07DataConfig:
+    pass
+
+
+class TargetCollectorDataTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
-        self.training = _contract(self.root)["training"]
-        self.raw = self.root / "raw" / "metrics.jsonl"
-        self.raw.parent.mkdir()
-        self.output = self.root / "metrics.jsonl"
+        self.identities = [
+            (0, 0),
+            (0, 1),
+            (0, 2),
+            (1, 0),
+            (1, 1),
+            (1, 2),
+            (9, 0),
+            (9, 1),
+            (9, 2),
+        ]
+        GigaBrain07Sampler.ranks = []
+        GigaBrain07Sampler.wrong_rank_one = False
+        self.context = SimpleNamespace(
+            data_cfg=GigaBrain07DataConfig(),
+            loader=SimpleNamespace(
+                dataset=_FakeDataset(self.identities),
+                sampler=GigaBrain07Sampler(
+                    9,
+                    batch_size=1,
+                    num_replicas=2,
+                    rank=0,
+                    shuffle=True,
+                    seed=1,
+                    drop_last=False,
+                ),
+            ),
+            torch=_FakeTorch(),
+        )
+        GigaBrain07Sampler.ranks = []
+        modules = {}
+        for name in (
+            "loongforge",
+            "loongforge.embodied",
+            "loongforge.embodied.data",
+            "loongforge.embodied.data.datasets",
+            "loongforge.embodied.data.datasets.giga_brain07",
+            "loongforge.embodied.data.datasets.giga_brain07.samplers",
+        ):
+            modules[name] = ModuleType(name)
+        modules[
+            "loongforge.embodied.data.datasets.giga_brain07.samplers"
+        ].GigaBrain07Sampler = GigaBrain07Sampler
+        self.modules = mock.patch.dict(sys.modules, modules)
+        self.modules.start()
+        self.addCleanup(self.modules.stop)
+        self.native = mock.patch.object(
+            collector, "_native_context", return_value=self.context
+        )
+        self.native.start()
+        self.addCleanup(self.native.stop)
 
     def tearDown(self) -> None:
         self.temp.cleanup()
 
-    def _write_raw(self, rows: list[dict]) -> None:
-        self.raw.write_text(
-            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+    def test_data_probe_materializes_every_frozen_rank(self) -> None:
+        contract = _contract(self.root, world_size=2)
+        output = self.root / "data-output"
+
+        collector._data(contract, self.root, output)
+
+        self.assertEqual(GigaBrain07Sampler.ranks, [0, 1])
+        self.assertEqual(
+            json.loads((output / "samples.json").read_text()),
+            contract["training"]["sample_ids_by_rank"],
         )
 
-    def test_conversion_maps_steps_and_reconstructs_gigabrain_total(self) -> None:
-        self._write_raw(
-            [
+    def test_data_probe_detects_nonzero_rank_drift(self) -> None:
+        GigaBrain07Sampler.wrong_rank_one = True
+        contract = _contract(self.root, world_size=2)
+        output = self.root / "data-output"
+
+        with self.assertRaisesRegex(
+            collector.CollectorError, "rank 1 dataloader samples"
+        ):
+            collector._data(contract, self.root, output)
+
+        self.assertFalse((output / "samples.json").exists())
+
+
+class TargetCollectorObservationTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.contract = _contract(self.root, world_size=2)
+        self.observations = self.root / "observations"
+        self.output = self.root / "output"
+        self.output.mkdir()
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def _capture(
+        self,
+        *,
+        ranks: tuple[int, ...] | None = None,
+        sample_overrides: dict[tuple[int, int], list[str]] | None = None,
+        training_overrides: dict[int, dict] | None = None,
+    ) -> None:
+        training = self.contract["training"]
+        world_size = training["world_size"]
+        samples = training["sample_ids_by_rank"]
+        self.observations.mkdir(exist_ok=True)
+        for rank in ranks if ranks is not None else tuple(range(world_size)):
+            rank_training = {
+                key: value
+                for key, value in training.items()
+                if key != "sample_ids_by_rank"
+            }
+            if training_overrides and rank in training_overrides:
+                rank_training = training_overrides[rank]
+            capture = target_capture.TargetCapture(
+                self.observations,
+                rank_training,
                 {
-                    "step": 1,
-                    "diffusion_loss": 0.5181497,
-                    "llm_loss": 0.0,
-                    "traj_loss": 0.0,
-                    "lr": 1e-6,
+                    name: entry["path"]
+                    for name, entry in self.contract["assets"].items()
                 },
-                {
-                    "step": 2,
-                    "total_loss": 0.1388619,
-                    "diffusion_loss": 9.0,
-                },
-                {
-                    "step": 3,
-                    "diffusion_loss": 0.3018260,
-                    "llm_loss": 0.0,
-                },
-            ]
-        )
-
-        collector._convert_metrics(self.raw, self.output, self.training)
-
-        rows = [
-            json.loads(line)
-            for line in self.output.read_text(encoding="utf-8").splitlines()
-        ]
-        self.assertEqual([row["step"] for row in rows], [0, 1, 2])
-        self.assertTrue(all(row["rank"] == 0 for row in rows))
-        self.assertTrue(all(set(row) == {"step", "rank", "metrics"} for row in rows))
-        self.assertTrue(
-            all(set(row["metrics"]) == {"total_loss"} for row in rows)
-        )
-        self.assertAlmostEqual(rows[0]["metrics"]["total_loss"], 0.5181497)
-        self.assertAlmostEqual(rows[1]["metrics"]["total_loss"], 0.1388619)
-        self.assertAlmostEqual(rows[2]["metrics"]["total_loss"], 0.3018260)
-
-    def test_conversion_requires_exact_step_count(self) -> None:
-        self._write_raw([{"step": 1, "total_loss": 1.0}])
-        with self.assertRaisesRegex(collector.CollectorError, "exactly 3 rows"):
-            collector._convert_metrics(self.raw, self.output, self.training)
-
-    def test_multi_rank_conversion_reads_rank_loss_logs(self) -> None:
-        training = _contract(self.root, world_size=2)["training"]
-        self._write_raw(
-            [
-                {"step": step, "total_loss": 0.5 + step / 10}
-                for step in range(1, 4)
-            ]
-        )
-        rank_log = self.root / "train.log"
-        rank_log.write_text(
-            "\n".join(
-                f"2026-12-13 13:54:00 [WARNING] [rank 1][step {step}] "
-                f"diffusion_loss={0.6 + step / 10}"
-                for step in range(1, 4)
+                rank=rank,
+                world_size=world_size,
             )
-            + "\n",
-            encoding="utf-8",
+            for step in range(training["steps"]):
+                identities = (
+                    list(sample_overrides[(rank, step)])
+                    if sample_overrides and (rank, step) in sample_overrides
+                    else [samples[str(rank)][step]]
+                )
+                loss = 0.125 + rank / 10 + step / 1000
+                capture.record_step(step, identities, loss)
+            capture.finalize()
+
+    def test_publishes_all_rank_observations_and_unrounded_losses(self) -> None:
+        self._capture()
+
+        metric_count, sample_count = collector._publish_observations(
+            self.contract, self.observations, self.output
         )
 
-        collector._convert_metrics(
-            self.raw, self.output, training, rank_logs={1: rank_log}
-        )
-
+        self.assertEqual(metric_count, 6)
+        self.assertEqual(sample_count, 6)
         rows = [
             json.loads(line)
-            for line in self.output.read_text(encoding="utf-8").splitlines()
+            for line in (self.output / "metrics.jsonl").read_text().splitlines()
         ]
         self.assertEqual(
             [(row["step"], row["rank"]) for row in rows],
             [(step, rank) for step in range(3) for rank in range(2)],
         )
-        self.assertAlmostEqual(rows[0]["metrics"]["total_loss"], 0.6)
-        self.assertAlmostEqual(rows[1]["metrics"]["total_loss"], 0.7)
-        self.assertAlmostEqual(rows[3]["metrics"]["total_loss"], 0.8)
-        self.assertAlmostEqual(rows[5]["metrics"]["total_loss"], 0.9)
-
-    def test_conversion_rejects_nonfinite_loss(self) -> None:
-        self._write_raw(
-            [
-                {"step": 1, "total_loss": 1.0},
-                {"step": 2, "total_loss": float("inf")},
-                {"step": 3, "total_loss": 1.0},
-            ]
+        self.assertEqual(rows[1]["metrics"]["total_loss"], 0.225)
+        self.assertEqual(rows[5]["metrics"]["total_loss"], 0.227)
+        self.assertEqual(
+            json.loads((self.output / "samples.json").read_text()),
+            self.contract["training"]["sample_ids_by_rank"],
         )
-        with self.assertRaises(collector.CollectorError):
-            collector._convert_metrics(self.raw, self.output, self.training)
-
-    def test_nan_diagnostic_metric_does_not_block_finite_loss(self) -> None:
-        self._write_raw(
-            [
-                {
-                    "step": 1,
-                    "diffusion_loss": 0.5181497,
-                    "llm_loss": 0.0,
-                    "metric/diff_loss_emb_0": float("nan"),
+        self.assertEqual(
+            json.loads((self.output / "effective.json").read_text()),
+            {
+                "training": self.contract["training"],
+                "assets": {
+                    key: value["sha256"]
+                    for key, value in self.contract["assets"].items()
                 },
-                {
-                    "step": 2,
-                    "diffusion_loss": 0.1388619,
-                    "llm_loss": 0.0,
-                    "metric/diff_loss_emb_0": float("nan"),
-                },
-                {
-                    "step": 3,
-                    "diffusion_loss": 0.3018260,
-                    "llm_loss": 0.0,
-                    "metric/diff_loss_emb_0": float("nan"),
-                },
-            ]
+            },
         )
 
-        collector._convert_metrics(self.raw, self.output, self.training)
+    def test_missing_nonzero_rank_blocks_publication(self) -> None:
+        self._capture(ranks=(0,))
 
-        rows = [
-            json.loads(line)
-            for line in self.output.read_text(encoding="utf-8").splitlines()
-        ]
-        self.assertEqual([row["step"] for row in rows], [0, 1, 2])
-        for row in rows:
-            self.assertAlmostEqual(
-                row["metrics"]["total_loss"],
-                {0: 0.5181497, 1: 0.1388619, 2: 0.3018260}[row["step"]],
+        with self.assertRaisesRegex(collector.CollectorError, "missing=.*rank-0001"):
+            collector._publish_observations(
+                self.contract, self.observations, self.output
             )
 
-    def test_conversion_rejects_nonconsecutive_raw_steps(self) -> None:
-        self._write_raw(
-            [
-                {"step": 1, "total_loss": 1.0},
-                {"step": 3, "total_loss": 1.0},
-                {"step": 2, "total_loss": 1.0},
-            ]
+        for name in ("metrics.jsonl", "samples.json", "effective.json"):
+            self.assertFalse((self.output / name).exists())
+
+    def test_nonzero_rank_sample_drift_blocks_publication(self) -> None:
+        self._capture(
+            sample_overrides={(1, 1): ["episode:99:frame:99"]}
         )
-        with self.assertRaisesRegex(collector.CollectorError, "1-based"):
-            collector._convert_metrics(self.raw, self.output, self.training)
+
+        with self.assertRaisesRegex(
+            collector.CollectorError, "rank 1 consumed-sample drift"
+        ):
+            collector._publish_observations(
+                self.contract, self.observations, self.output
+            )
+
+        self.assertFalse((self.output / "metrics.jsonl").exists())
+        self.assertFalse((self.output / "samples.json").exists())
+        self.assertFalse((self.output / "effective.json").exists())
+
+    def test_nonzero_rank_effective_config_drift_blocks_publication(self) -> None:
+        changed = {
+            key: value
+            for key, value in self.contract["training"].items()
+            if key != "sample_ids_by_rank"
+        }
+        changed["optimizer"] = {
+            **changed["optimizer"],
+            "config": {
+                **changed["optimizer"]["config"],
+                "lr": 3.0e-5,
+            },
+        }
+        self._capture(training_overrides={1: changed})
+
+        with self.assertRaisesRegex(
+            collector.CollectorError,
+            "rank 1 training drift at training.optimizer.config.lr",
+        ):
+            collector._publish_observations(
+                self.contract, self.observations, self.output
+            )
+
+        self.assertFalse((self.output / "metrics.jsonl").exists())
+
+    def test_incomplete_optimizer_step_blocks_publication(self) -> None:
+        self._capture()
+        path = self.observations / "rank-0001.json"
+        payload = json.loads(path.read_text())
+        payload["steps"][2]["optimizer_step_completed"] = False
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with self.assertRaisesRegex(
+            collector.CollectorError, "did not complete optimizer.step"
+        ):
+            collector._publish_observations(
+                self.contract, self.observations, self.output
+            )
+
+    def test_logs_are_never_used_as_observation_fallback(self) -> None:
+        self.observations.mkdir()
+        (self.root / "train.log").write_text(
+            "[rank 0][step 1] total_loss=0.1\n",
+            encoding="utf-8",
+        )
+
+        with self.assertRaisesRegex(collector.CollectorError, "missing=.*rank-0000"):
+            collector._publish_observations(
+                self.contract, self.observations, self.output
+            )
+
+
+class TargetCaptureTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.asset = self.root / "asset"
+        self.asset.write_text("fixture\n", encoding="utf-8")
+        self.training = {
+            key: value
+            for key, value in _contract(self.root)["training"].items()
+            if key != "sample_ids_by_rank"
+        }
+        self.training["steps"] = 1
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def test_attach_observes_forward_backward_and_completed_optimizer(self) -> None:
+        calls = []
+        optimizer = mock.Mock()
+        accelerator = mock.Mock()
+        trainer = mock.Mock()
+        trainer.cur_step = 1
+        trainer.process_index = 0
+        trainer.num_processes = 1
+        trainer.gradient_accumulation_steps = 1
+        trainer.optimizer = optimizer
+        trainer.accelerator = accelerator
+        accelerator.sync_gradients = True
+        trainer.forward_step = lambda batch: calls.append("forward")
+        optimizer.step = lambda: calls.append("optimizer")
+        accelerator.backward = lambda loss: calls.append("backward")
+        optimizer.step_was_skipped = False
+
+        capture = target_capture.TargetCapture(
+            self.root / "observations",
+            self.training,
+            {"checkpoint": self.asset},
+            rank=0,
+            world_size=1,
+        )
+        capture.attach_giga_brain(trainer)
+        trainer.forward_step({"index": [7]})
+        trainer.accelerator.backward(0.123456789012345)
+        trainer.optimizer.step()
+        path = capture.finalize()
+
+        self.assertEqual(calls, ["forward", "backward", "optimizer"])
+        observed = json.loads(path.read_text())
+        self.assertEqual(
+            observed["steps"],
+            [
+                {
+                    "sample_ids": ["7"],
+                    "step": 0,
+                    "total_loss": 0.123456789012345,
+                    "optimizer_step_completed": True,
+                }
+            ],
+        )
+
+    def test_attach_records_only_the_synchronized_accumulation_loss(self) -> None:
+        optimizer = mock.Mock()
+        accelerator = mock.Mock()
+        trainer = mock.Mock()
+        trainer.cur_step = 1
+        trainer.process_index = 0
+        trainer.num_processes = 1
+        trainer.gradient_accumulation_steps = 2
+        trainer.optimizer = optimizer
+        trainer.accelerator = accelerator
+        accelerator.sync_gradients = False
+        trainer.forward_step = lambda batch: None
+        optimizer.step = lambda: None
+        optimizer.step_was_skipped = False
+        training = {**self.training, "gradient_accumulation_steps": 2}
+
+        capture = target_capture.TargetCapture(
+            self.root / "accumulated-observations",
+            training,
+            {"checkpoint": self.asset},
+            rank=0,
+            world_size=1,
+        )
+        capture.attach_giga_brain(trainer)
+        trainer.forward_step({"index": [1]})
+        trainer.accelerator.backward(0.25)
+        accelerator.sync_gradients = True
+        trainer.forward_step({"index": [2]})
+        trainer.accelerator.backward(0.5)
+        trainer.optimizer.step()
+        observed = json.loads(capture.finalize().read_text())
+
+        self.assertEqual(
+            observed["steps"][0]["sample_ids"],
+            ["1", "2"],
+        )
+        self.assertEqual(observed["steps"][0]["total_loss"], 0.5)
 
 
 if __name__ == "__main__":
