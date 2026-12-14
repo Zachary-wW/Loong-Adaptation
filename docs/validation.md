@@ -99,12 +99,12 @@ receipts/<candidate_id>/<check_id>/<attempt_id>/receipt.json
 
 - 3 个 optimizer step，8 个 rank，24 个 `(step, rank)` 位置。
 - BASE 与 TARGET 各 1 次记录。
-- `total_loss` 的最坏绝对差为 `0.0037395420951843 < 0.01`。
+- `abs(TARGET.total_loss - BASE.total_loss) < 0.01`；本案例的最坏绝对差为 `0.0037395420951843`。
 - Functional、Data、Numerics、Integrity 和 Final Contract 历史 PASS。
 
 这份记录可从归档 JSON、YAML、JSONL、文本补丁和摘要中回放。回放不执行训练，也不导入证据包代码。
 
-当前交付记录的结论是 `BLOCKED`，当前验收是 `NOT_PROVEN`。原因包括缺失完整候选快照、88 个冻结文件不在归档包内、TARGET 外部来源不可读取，以及补丁到候选的映射尚未证明。历史 PASS 不能被改写成当前验收。
+当前交付记录的结论是 `BLOCKED`，当前验收是 `NOT_PROVEN`。原因包括归档没有提供与 TARGET 配对的完整候选快照、88 个冻结文件不在归档包内、TARGET 外部来源不可读取，以及本次记录没有提供可验证的 BASE 树到候选快照 linkage。CLI 支持显式 `--baseline` 与 `--snapshot` linkage，但这不会补造归档缺失的输入。历史 PASS 不能被改写成当前验收。
 
 历史数据探针只验证了 rank 0。归档中的 `samples.json` 和 `effective.json` 含有从契约复制的计划值，不能证明所有训练进程实际使用了这些样本和配置。非 rank 0 的指标来自保留六位小数的训练日志。覆盖范围只有 A2D 训练。Eval、性能、长训和断点恢复没有由该结果验证。
 
@@ -118,4 +118,3 @@ receipts/<candidate_id>/<check_id>/<attempt_id>/receipt.json
 `core` 不依赖 recipe。`all` 自动发现 `recipes/*/tests/`。Clawo HTTP 和 Linux namespace 测试是可选的，详见[本地 CPU 测试](local-cpu-testing.md)。
 
 命令结果应记录操作用户、源码树摘要、Python 与 Node.js 版本、Clawo 包摘要、跳过项和输出目录。不要把本地夹具结果写成真实 GPU 结果。
-

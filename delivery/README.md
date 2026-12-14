@@ -6,8 +6,9 @@ ModelAdapter component. It contains no model names, recipe imports, collector
 launches or training branches.
 
 The replay reads data files only. It never imports or executes code from the
-bundle, never applies the patch and never starts a process that can select a
-GPU.
+bundle and never starts a process that can select a GPU. Patch linkage is
+opt-in and runs `git apply` in a disposable copy without executing candidate
+code.
 
 ## CLI
 
@@ -28,13 +29,18 @@ python3 -m delivery export \
   --target TARGET_DIR \
   --judge-run JUDGE_RUN_DIR \
   --patch CANDIDATE.patch \
+  --baseline BASE_TREE \
+  --snapshot CANDIDATE_SNAPSHOT \
   --metadata REVIEW_METADATA.json \
   --output NEW_DELIVERY_DIR
 ```
 
-`--snapshot DIR` optionally verifies a complete current candidate snapshot
-against both the TARGET candidate fingerprint and the Judge snapshot digest.
-`--now ISO8601` is available for deterministic freshness checks.
+`--snapshot DIR` verifies a complete current candidate snapshot against both
+the TARGET candidate fingerprint and the Judge snapshot digest. When
+`--baseline DIR` is also supplied, the export applies the candidate patch in a
+temporary copy with a sanitized Git environment and compares the resulting
+content fingerprint with that snapshot. `--now ISO8601` is available for
+deterministic freshness checks.
 
 The output directory must not exist. Inputs are outside the output. All output
 is written into a sibling staging directory and atomically renamed only after

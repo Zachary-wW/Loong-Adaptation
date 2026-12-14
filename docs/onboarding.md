@@ -211,12 +211,13 @@ python3 -m delivery export \
   --target official-target-001 \
   --judge-run JUDGE_RUN_DIR \
   --patch CANDIDATE.patch \
+  --baseline BASE_TREE \
   --snapshot CANDIDATE_SNAPSHOT \
   --metadata review-metadata.json \
   --output delivery-001
 ```
 
-当前 CLI 使用 `--frozen` 读取 BASE 证据，`--snapshot` 可选但需要用于核对候选快照。计划中的 `--baseline PATH` 和 BASE → `--patch FILE` → `--snapshot PATH` 自动 linkage 仍在开发中。缺少完整快照或 linkage 时，交付目录可以发布，但状态会保持 `BLOCKED`。
+当前 CLI 使用 `--frozen` 读取 BASE 证据，`--snapshot` 用于核对候选快照。`--baseline PATH` 与 `--snapshot PATH` 同时提供时，`export` 会在 BASE 的临时副本中应用 `--patch`，比较应用结果与候选快照的内容指纹。缺少完整快照或这个 linkage 时，交付目录可以发布，但状态会保持 `BLOCKED`。
 
 输入来自已有归档时，也可以使用：
 
@@ -227,7 +228,7 @@ python3 -m delivery replay \
   --output delivery-001
 ```
 
-`delivery` 不导入证据包代码、不应用补丁、不启动进程。发布成功仍可能是 `BLOCKED`，表示回放完成但证据不足。`READY` 还需要当前候选快照、冻结输入、补丁到候选的映射和全部静态检查通过。
+`delivery` 不导入证据包代码、不执行补丁内容，也不会启动训练。只有显式提供 BASE 和候选快照时，它才会在隔离临时目录中调用 `git apply` 做 linkage。发布成功仍可能是 `BLOCKED`，表示回放完成但证据不足。`READY` 还需要当前候选快照、冻结输入、已验证的补丁到候选映射和全部静态检查通过。
 
 ## 失败处理
 
@@ -241,4 +242,3 @@ python3 -m delivery replay \
 | 当前证据不足 | 保留历史记录，不把 `local_fixture` 或回放结果升级为正式验收 |
 
 更完整的记录格式、Runtime 保护条件和恢复规则见 [Task 参考](../task/README.md)、[Workflow 参考](../workflow/README.md)、[Judge 参考](../judge/README.md) 和[验收协议](contracts.md)。
-

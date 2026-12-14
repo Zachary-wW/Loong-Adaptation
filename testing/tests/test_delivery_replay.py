@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from pathlib import Path
 from delivery.errors import DeliveryError
 from delivery.io import canonical, digest, identity
 from delivery.service import export, replay
+from delivery.snapshot import judge_snapshot_digest, task_fingerprint
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -65,6 +67,8 @@ class DeliveryFixture:
         self.target = self.bundle / "formal" / "target"
         self.judge = self.bundle / "formal" / "judge"
         self.patch = self.bundle / "agent" / "candidate.patch"
+        self.baseline = self.root / "baseline"
+        self.snapshot = self.root / "candidate-snapshot"
         self.external = self.root / "external"
         self.base_values = {
             (0, 0): "0.100",
@@ -178,9 +182,10 @@ class DeliveryFixture:
         )
         self.task = task
         self.freeze_digest = hashlib.sha256(freeze_bytes).hexdigest()
+        self._create_patch()
+        self._create_linkage_trees()
         self._create_target()
         self._create_judge()
-        self._create_patch()
         _write(
             self.bundle / "delivery-bundle.json",
             {
@@ -192,6 +197,14 @@ class DeliveryFixture:
             },
         )
         return self
+
+    def _create_linkage_trees(self):
+        baseline_readme = b"fixture baseline\n"
+        _write(self.baseline / "README.md", baseline_readme)
+        _write(self.snapshot / "README.md", baseline_readme)
+        _write(self.snapshot / "src" / "module.py", b"value = 1\nother = 2\n")
+        self.candidate_fingerprint = task_fingerprint(self.snapshot)
+        self.snapshot_digest = judge_snapshot_digest(self.snapshot)
 
     def _create_target(self):
         collector = self.external / "collector.py"
@@ -250,7 +263,7 @@ class DeliveryFixture:
             "freeze_digest": self.freeze_digest,
             "contract_digest": digest(self.task),
             "candidate_id": "candidate-fixture",
-            "candidate_fingerprint": "c" * 64,
+            "candidate_fingerprint": self.candidate_fingerprint,
             "collector": {"path": str(collector.resolve()), "sha256": collector_binding["sha256"]},
             "sandbox": {"path": str(sandbox.resolve()), "sha256": sandbox_binding["sha256"]},
             "gpu": {
@@ -308,7 +321,7 @@ class DeliveryFixture:
         run_binding = digest(record)
         candidate = {
             "candidate_id": self.target_record["candidate_id"],
-            "snapshot_digest": "f" * 64,
+            "snapshot_digest": self.snapshot_digest,
         }
         attempts = {
             check: {"attempt_id": "fixture-attempt", "valid_until": self.valid_until}
@@ -498,8 +511,17 @@ class DeliveryReplayTests(unittest.TestCase):
             self.assertEqual(4, len(list(csv.DictReader(stream))))
         ElementTree.parse(output / "report/loss-comparison.svg")
         description = (output / "pr-description.md").read_text(encoding="utf-8")
-        self.assertTrue(description.startswith("# feat(delivery):"))
+        self.assertTrue(description.startswith("# feat(candidate):"))
+        self.assertIn("src/module.py", description)
+        self.assertNotIn("./scripts/test.sh core", description)
         self.assertLessEqual(len(description.splitlines()), 40)
+        changes = (output / "changes.md").read_text(encoding="utf-8")
+        self.assertIn("src/module.py", changes)
+        self.assertIn("abs(TARGET.total_loss - BASE.total_loss) < 0.01", changes)
+        self.assertNotIn("./scripts/test.sh core", changes)
+        report = (output / "report/adaptation-report.md").read_text(encoding="utf-8")
+        self.assertIn("| Step | Rank 覆盖 | 逐 step 最大差 |", report)
+        self.assertIn("max_rank abs(TARGET.total_loss - BASE.total_loss) < 0.01", report)
 
     def test_metadata_pass_claims_do_not_establish_readiness(self):
         fixture = self.fixture()
@@ -558,6 +580,100 @@ class DeliveryReplayTests(unittest.TestCase):
         self.assertEqual(replay_payload["evidence"], export_payload["evidence"])
         self.assertEqual(replay_payload["patch"], export_payload["patch"])
         self.assertEqual(replay_payload["delivery_id"], export_payload["delivery_id"])
+
+    def test_export_with_verified_base_patch_snapshot_linkage_is_ready(self):
+        fixture = self.fixture()
+        result = export(
+            fixture.frozen,
+            fixture.target,
+            fixture.judge,
+            fixture.patch,
+            self.output(),
+            baseline=fixture.baseline,
+            snapshot=fixture.snapshot,
+            now=NOW,
+        )
+        self.assertEqual("READY", result["status"])
+        payload = json.loads(
+            (self.output() / "report/adaptation-report.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual("PASS", payload["status"]["patch_linkage"]["status"])
+        self.assertNotIn(
+            "patch_linkage_not_proven",
+            {row["code"] for row in payload["blockers"]},
+        )
+
+    def test_baseline_patch_snapshot_mismatch_remains_blocked(self):
+        fixture = self.fixture()
+        different_baseline = self.root / "different-baseline"
+        shutil.copytree(fixture.baseline, different_baseline)
+        (different_baseline / "README.md").write_bytes(b"different baseline\n")
+        result = export(
+            fixture.frozen,
+            fixture.target,
+            fixture.judge,
+            fixture.patch,
+            self.output(),
+            baseline=different_baseline,
+            snapshot=fixture.snapshot,
+            now=NOW,
+        )
+        self.assertEqual("BLOCKED", result["status"])
+        payload = json.loads(
+            (self.output() / "report/adaptation-report.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual("MISMATCH", payload["status"]["patch_linkage"]["status"])
+        self.assertIn(
+            "patch_linkage_not_proven",
+            {row["code"] for row in payload["blockers"]},
+        )
+
+    def test_baseline_symlink_is_a_linkage_blocker(self):
+        fixture = self.fixture()
+        (fixture.baseline / "linked-readme").symlink_to("README.md")
+        result = export(
+            fixture.frozen,
+            fixture.target,
+            fixture.judge,
+            fixture.patch,
+            self.output(),
+            baseline=fixture.baseline,
+            snapshot=fixture.snapshot,
+            now=NOW,
+        )
+        self.assertEqual("BLOCKED", result["status"])
+        payload = json.loads(
+            (self.output() / "report/adaptation-report.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual("NOT_PROVEN", payload["status"]["patch_linkage"]["status"])
+        messages = "\n".join(row["message"] for row in payload["blockers"])
+        self.assertIn("symlink", messages)
+
+    def test_svg_escapes_metadata_title_and_description(self):
+        fixture = self.fixture()
+        metadata = self.root / "metadata.json"
+        _write(
+            metadata,
+            {
+                "schema_version": "1",
+                "title": '<unsafe & "title">',
+                "summary": "escaped metadata",
+            },
+        )
+        export(
+            fixture.frozen,
+            fixture.target,
+            fixture.judge,
+            fixture.patch,
+            self.output(),
+            metadata=metadata,
+            baseline=fixture.baseline,
+            snapshot=fixture.snapshot,
+            now=NOW,
+        )
+        svg = (self.output() / "report/loss-comparison.svg").read_text(encoding="utf-8")
+        self.assertIn('&lt;unsafe &amp; "title"&gt;', svg)
+        ElementTree.parse(self.output() / "report/loss-comparison.svg")
 
     def test_existing_output_is_rejected_without_replacing_it(self):
         fixture = self.fixture()

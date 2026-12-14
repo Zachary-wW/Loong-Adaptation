@@ -36,10 +36,12 @@ class EvidenceSources:
     patch: Path
     metadata: Path | None = None
     snapshot: Path | None = None
+    baseline: Path | None = None
     bundle: Path | None = None
 
     def roots(self) -> list[Path]:
         roots = [self.frozen, self.target, self.judge_run]
+        roots.extend(path for path in (self.snapshot, self.baseline) if path is not None)
         if self.bundle is not None:
             roots.append(self.bundle)
         return roots
@@ -271,6 +273,7 @@ def from_explicit(
     *,
     metadata: Path | None = None,
     snapshot: Path | None = None,
+    baseline: Path | None = None,
 ) -> EvidenceSources:
     return EvidenceSources(
         frozen=_directory(frozen, "frozen directory"),
@@ -279,6 +282,7 @@ def from_explicit(
         patch=_file(patch, "candidate patch"),
         metadata=_file(metadata, "metadata") if metadata else None,
         snapshot=_directory(snapshot, "candidate snapshot") if snapshot else None,
+        baseline=_directory(baseline, "baseline tree") if baseline else None,
     )
 
 

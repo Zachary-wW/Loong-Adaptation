@@ -9,6 +9,7 @@ import json
 import math
 from decimal import Decimal
 from typing import Any
+from xml.sax.saxutils import escape
 
 
 def _text(value: Any) -> str:
@@ -27,6 +28,13 @@ def _bullets(values: list[str], empty: str = "未提供。") -> list[str]:
     if not values:
         return [empty]
     return [f"- {_text(value)}" for value in values]
+
+
+def _rule(comparison: dict[str, Any], *, per_step: bool = False) -> str:
+    metric = comparison["metric"]
+    operator = "<=" if comparison["inclusive"] else "<"
+    maximum = "max_rank " if per_step else ""
+    return f"{maximum}abs(TARGET.{metric} - BASE.{metric}) {operator} {comparison['atol']}"
 
 
 def _status_line(name: str, status: dict[str, Any]) -> str:
@@ -158,17 +166,26 @@ def loss_svg(payload: dict[str, Any]) -> str:
         for index, row in enumerate(rows)
     )
     comparison = payload["comparison"]
-    title = _text(payload["title"])
-    metric = _text(comparison["metric"])
-    worst = _text(comparison["max_absolute_difference_decimal"])
-    atol = _text(comparison["atol"])
-    strict = "严格小于" if not comparison["inclusive"] else "小于等于"
+    title_text = str(payload["title"])
+    metric = str(comparison["metric"])
+    worst = str(comparison["max_absolute_difference_decimal"])
+    atol = str(comparison["atol"])
+    svg_title = escape(f"{title_text} — {metric}")
+    svg_desc = escape(
+        f"最大差 {worst}，容差 {atol}；逐值规则为 {_rule(comparison)}，"
+        f"逐 step 规则为 {_rule(comparison, per_step=True)}。"
+    )
+    title = escape(title_text)
+    metric = escape(metric)
+    worst = escape(worst)
+    atol = escape(atol)
+    strict = escape("小于等于" if comparison["inclusive"] else "严格小于")
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}" role="img" aria-labelledby="title desc">\n'
-        f"<title id=\"title\">{title} — {metric}</title>\n"
-        f"<desc id=\"desc\">最大差 {worst}，容差 {atol}，规则为严格 {comparison['metric']} 比较。</desc>\n"
+        f'<title id="title">{svg_title}</title>\n'
+        f'<desc id="desc">{svg_desc}</desc>\n'
         "<style>\n"
         "text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',sans-serif;fill:#172033}\n"
         ".title{font-size:22px;font-weight:650}.subtitle{font-size:13px;fill:#526079}\n"
@@ -268,8 +285,22 @@ def report_markdown(payload: dict[str, Any]) -> str:
             f"- 最坏差：{_code(comparison['max_absolute_difference_decimal'])}，"
             f"分数表示 {_code(comparison['max_absolute_difference'])}。",
             f"- 最坏位置：{_code(comparison['worst_step_rank'])}。",
-            f"- 规则：`{comparison['metric']} {'≤' if comparison['inclusive'] else '<'} "
-            f"{comparison['atol']}`。重放结果：{_text('PASS' if comparison['passed'] else 'FAIL')}。",
+            f"- 逐值规则：{_code(_rule(comparison))}。",
+            f"- 逐 step 规则：{_code(_rule(comparison, per_step=True))}。"
+            f"重放结果：{_text('PASS' if comparison['passed'] else 'FAIL')}。",
+            "",
+            "| Step | Rank 覆盖 | 逐 step 最大差 | 最差 Rank | 通过 |",
+            "| ---: | --- | ---: | ---: | --- |",
+        ]
+    )
+    for row in payload["comparison_by_step"]:
+        lines.append(
+            f"| {row['step']} | {', '.join(map(str, row['ranks']))} | "
+            f"{_cell(row['max_absolute_difference'])} | {row['worst_rank']} | "
+            f"{'PASS' if row['passed'] else 'FAIL'} |"
+        )
+    lines.extend(
+        [
             "",
             "| Step | Rank | BASE min | BASE max | TARGET min | TARGET max | 最大差 | 通过 |",
             "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
@@ -394,93 +425,131 @@ def report_markdown(payload: dict[str, Any]) -> str:
 
 
 def changes_markdown(payload: dict[str, Any]) -> str:
-    status = payload["status"]
     patch = payload["patch"]
+    metadata = payload.get("metadata") or {}
     lines = [
-        f"# {_text(payload['title'])}变更说明",
+        f"# {_text(payload['task']['task_id'])}候选变更",
         "",
-        "## 实现",
+        f"候选补丁 {_code(patch['sha256'])}，{len(patch['files'])} 个文件，"
+        f"+{patch['insertions']} / -{patch['deletions']}。",
         "",
-        "- 新增 `python3 -m delivery replay` 与通用 `export` 入口，均只读取显式证据路径。",
-        "- 校验冻结摘要、契约摘要、TARGET 原始产物、`(step, rank)` 指标集合、严格比较规则和 Judge 回执链。",
-        "- 输出中文报告、机器可读 JSON、CSV、SVG、补丁副本、变更说明、PR 描述和输入/产物清单。",
-        "- 输出先写入新暂存目录，全部摘要完成后原子改名为新目录。",
+        "## 候选文件",
         "",
-        "## 回归状态",
-        "",
-        f"- 历史回执链：{status['historical_acceptance']['status']}。",
-        f"- 当前验收：{status['current_acceptance']['status']}。",
-        f"- 交付包状态：{status['state']}。",
-        f"- 阻止项：{len(payload['blockers'])} 个；警告：{len(payload['warnings'])} 个。",
-        "",
-        "## 候选补丁",
-        "",
-        f"- SHA-256：`{patch['sha256']}`。",
-        f"- 规模：{len(patch['files'])} 个文件，+{patch['insertions']} / -{patch['deletions']}。",
-        "",
+        "| 文件 | 新增 | 删除 | 状态 |",
+        "| --- | ---: | ---: | --- |",
     ]
-    if patch["files"]:
-        lines.extend(["| 文件 | 新增 | 删除 | 状态 |", "| --- | ---: | ---: | --- |"])
-        for item in patch["files"]:
-            if item["new_file"]:
-                state = "新增"
-            elif item["deleted_file"]:
-                state = "删除"
-            else:
-                state = "修改"
-            lines.append(f"| `{item['path']}` | {item['added']} | {item['removed']} | {state} |")
-    lines.extend(["", "## 未证明事项", ""])
-    unproven = [
-        row["message"]
-        for row in payload["blockers"]
-        if row["code"] in {"patch_linkage_not_proven", "candidate_snapshot_unavailable"}
-    ]
-    lines.extend(_bullets(unproven, "未声明额外未证明事项。"))
+    for item in patch["files"]:
+        state = "新增" if item["new_file"] else "删除" if item["deleted_file"] else "修改"
+        lines.append(f"| {_code(item['path'])} | {item['added']} | {item['removed']} | {state} |")
+    lines.extend(["", "## 元数据说明", ""])
+    lines.append(_text(metadata.get("summary") or payload["summary"]))
+    migration = metadata.get("migration") or {}
+    if migration:
+        lines.extend(
+            [
+                "",
+                f"- 迁移状态：{_text(migration.get('status', 'not_supplied'))}。",
+                *_bullets(migration.get("notes") or []),
+            ]
+        )
+    lines.extend(["", "## 阻止事项", ""])
+    if payload["blockers"]:
+        for index, blocker in enumerate(payload["blockers"], 1):
+            lines.append(f"{index}. {_code(blocker['code'])} — {_text(blocker['message'])}")
+    else:
+        lines.append("无。")
+    lines.extend(["", "## 验证范围", ""])
+    tests = ((metadata.get("verification") or {}).get("tests") or [])
+    if tests:
+        for item in tests:
+            details = [
+                str(item.get("name", "unnamed")),
+                str(item.get("status", "未标记")),
+            ]
+            if item.get("command"):
+                details.append(str(item["command"]))
+            if item.get("evidence"):
+                details.append(str(item["evidence"]))
+            lines.append(f"- {_text('；'.join(details))}")
+    else:
+        lines.append("- 元数据未提供候选测试记录。")
+    status = payload["status"]
     lines.extend(
         [
+            f"- 证据回放：历史回执链 {_text(status['historical_acceptance']['status'])}，"
+            f"当前验收 {_text(status['current_acceptance']['status'])}，"
+            f"补丁链接 {_text(status['patch_linkage']['status'])}。",
+            f"- 数值比较：{payload['comparison']['pairs']} 个位置，"
+            f"结果 {_text('PASS' if payload['comparison']['passed'] else 'FAIL')}；"
+            f"补丁静态检查 {len(patch['blockers'])} 个阻断项。",
             "",
-            "## 验证入口",
+            "## 数值规则",
             "",
-            "- `./scripts/test.sh core`",
-            "- `python3 -m delivery replay --help`",
+            f"- 逐值：{_code(_rule(payload['comparison']))}。",
+            f"- 逐 step：{_code(_rule(payload['comparison'], per_step=True))}。",
             "",
         ]
     )
-    return "\n".join(lines)
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def pr_description(payload: dict[str, Any]) -> str:
     status = payload["status"]
     blockers = payload["blockers"]
+    patch = payload["patch"]
+    metadata = payload.get("metadata") or {}
     summary = " ".join(str(payload["summary"]).split())
-    if len(summary) > 210:
-        summary = summary[:207].rstrip() + "..."
+    if len(summary) > 240:
+        summary = summary[:237].rstrip() + "..."
+    migration = metadata.get("migration") or {}
+    what_changed = [f"元数据迁移状态：{migration.get('status', 'not_supplied')}。"]
+    what_changed.extend((migration.get("notes") or [])[:2])
+    files = [
+        f"- `{item['path']}`（+{item['added']} / -{item['removed']}）"
+        for item in patch["files"][:6]
+    ]
+    if len(patch["files"]) > 6:
+        files.append(f"- 另有 {len(patch['files']) - 6} 个文件。")
+    tradeoffs = [
+        f"- `{row['code']}` — {' '.join(str(row['message']).split())}"
+        for row in blockers[:4]
+    ]
+    if len(blockers) > 4:
+        tradeoffs.append(f"- 另有 {len(blockers) - 4} 个阻止项。")
+    if not tradeoffs:
+        tradeoffs = ["- 没有阻止项。"]
+    tests = ((metadata.get("verification") or {}).get("tests") or [])[:4]
+    verification = [
+        f"- 元数据记录：{item.get('name', 'unnamed')} — {item.get('status', '未标记')}"
+        for item in tests
+    ]
+    if not verification:
+        verification = ["- 元数据未提供候选测试记录。"]
+    verification.append(
+        f"- 归档回执 {status['historical_acceptance']['status']}；当前验收 "
+        f"{status['current_acceptance']['status']}；补丁链接 {status['patch_linkage']['status']}。"
+    )
     lines = [
-        "# feat(delivery): replay model adaptation evidence",
+        f"# feat(candidate): {payload['task']['task_id']} 候选补丁",
         "",
         "## Why",
-        f"Package archived ModelAdapter evidence for review. {summary}",
+        _text(summary),
         "",
         "## What changed",
-        "- Add a stdlib-only delivery replay/export CLI with strict identity and receipt validation.",
-        "- Generate Chinese reports, comparison data, SVG, patch, review documents and a source/artifact manifest.",
-        "- Add isolated CPU positive and negative tests for tampering, stale/missing evidence and fresh-output publication.",
+        *_bullets(what_changed),
         "",
         "## Scope",
-        "- Reads frozen records, protected TARGET evidence, Judge receipts and one candidate patch.",
-        "- Does not import or execute bundle code, apply the patch, launch training or contact a GPU.",
+        f"- 候选补丁 {len(patch['files'])} 个文件，+{patch['insertions']} / -{patch['deletions']}。",
+        f"- SHA-256：`{patch['sha256']}`。",
         "",
         "## Tradeoffs",
-        f"- Historical replay is {status['historical_acceptance']['status']}; current acceptance is "
-        f"{status['current_acceptance']['status']} until a current run is executed.",
-        "- Readiness remains blocked until a verified BASE tree, patch result and candidate snapshot agree.",
+        *tradeoffs,
         "",
         "## Blast Radius",
-        "- New `delivery/` package and `testing/tests/test_delivery*.py`; no Task, Judge or Workflow behavior changes.",
+        *files,
         "",
         "## Verification",
-        "- Run `./scripts/test.sh core` and the delivery replay into a fresh temporary directory.",
-        f"- This generated package has {len(blockers)} blocker(s); see `report/adaptation-report.md`.",
+        *verification,
     ]
     if len(lines) > 40:
         raise ValueError("generated PR description exceeds 40 lines")

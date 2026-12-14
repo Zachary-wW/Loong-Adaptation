@@ -1,0 +1,75 @@
+"""Prove that applying the candidate patch to BASE yields the verified snapshot."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from .errors import DeliveryError
+from .io import require
+from .snapshot import task_fingerprint
+
+
+def tree_files(root: Path, label: str) -> list[Path]:
+    root = root.resolve(strict=True)
+    require(root.is_dir() and not root.is_symlink(), f"{label} must be a regular directory")
+    paths = sorted(root.rglob("*"))
+    require(paths, f"{label} is empty")
+    for path in paths:
+        relative = path.relative_to(root)
+        require(".git" not in relative.parts, f"{label} contains .git: {relative}")
+        require(not path.is_symlink(), f"{label} contains a symlink: {relative}")
+        require(path.is_dir() or path.is_file(), f"{label} contains a special file: {relative}")
+    return paths
+
+
+def apply_and_fingerprint(baseline: Path, patch: Path) -> str:
+    """Apply with no repository/user config, hooks, filters or candidate execution."""
+    tree_files(baseline, "baseline")
+    git = shutil.which("git")
+    require(git is not None, "git is unavailable for patch linkage")
+    with tempfile.TemporaryDirectory(prefix="delivery-linkage-") as temporary:
+        work = Path(temporary) / "tree"
+        shutil.copytree(baseline, work, symlinks=False)
+        home = Path(temporary) / "home"
+        home.mkdir()
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_ATTR_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+            "LC_ALL": "C",
+        }
+        command = [
+            git,
+            "-c",
+            f"core.hooksPath={os.devnull}",
+            "apply",
+            "--no-reverse",
+            "--whitespace=nowarn",
+            str(patch),
+        ]
+        try:
+            completed = subprocess.run(
+                command,
+                cwd=work,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=60,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise DeliveryError(f"candidate patch application failed: {exc}") from exc
+        if completed.returncode:
+            detail = completed.stderr.decode("utf-8", "replace").strip().replace("\n", " ")
+            raise DeliveryError(f"candidate patch does not apply to baseline: {detail[:240]}")
+        tree_files(work, "patched baseline")
+        return task_fingerprint(work)

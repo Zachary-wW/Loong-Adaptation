@@ -34,7 +34,7 @@ GigaBrain 0.7 是当前已归档的真实案例。结果来自 2026-12-13 的 8 
 | 模型 | GigaBrain 0.7 3.5B A2D |
 | 训练窗口 | 3 个 optimizer step，8 个 rank |
 | 比较 | BASE 与 TARGET 各 1 次，共 24 个 `(step, rank)` 位置 |
-| 指标 | `total_loss`，要求绝对差 `< 0.01` |
+| 指标 | `abs(TARGET.total_loss - BASE.total_loss) < 0.01` |
 | 最坏差 | `0.0037395420951843`，位置 `[2, 2]` |
 | Judge | Functional、Data、Numerics、Integrity 和 Final Contract 历史 PASS |
 
@@ -188,7 +188,7 @@ python3 -m judge accept \
 
 ## 生成交付目录
 
-`delivery export` 读取已有的 freeze、受保护 TARGET、Judge run 和候选补丁。下面的命令不会导入证据包代码、应用补丁或启动训练。
+`delivery export` 读取已有的 freeze、受保护 TARGET、Judge run 和候选补丁。回放不会导入证据包代码或启动训练。提供 `--baseline` 与 `--snapshot` 时，linkage 只在临时副本中应用补丁并执行静态指纹比较。
 
 ```sh
 python3 -m delivery export \
@@ -196,12 +196,13 @@ python3 -m delivery export \
   --target TARGET_EVIDENCE_DIR \
   --judge-run JUDGE_RUN_DIR \
   --patch CANDIDATE.patch \
+  --baseline BASE_TREE \
   --snapshot CANDIDATE_SNAPSHOT \
   --metadata REVIEW_METADATA.json \
   --output delivery-001
 ```
 
-`--snapshot PATH` 用于核对完整候选快照与 TARGET 指纹、Judge snapshot digest。当前 CLI 使用 `--frozen` 读取 BASE 证据。计划中的 `--baseline PATH`，以及从 BASE 树、`--patch FILE` 到 `--snapshot PATH` 的自动 linkage 仍在开发中。这个链路尚未验证时，报告会保持 `patch_linkage_not_proven` 或 `candidate_snapshot_unavailable`，不能标记为 `READY`。
+`--snapshot PATH` 用于核对完整候选快照与 TARGET 指纹、Judge snapshot digest。`--baseline PATH` 与 `--snapshot PATH` 同时提供时，CLI 会在 BASE 的临时副本中应用 `--patch`，重新计算内容指纹并与候选快照比较。这个 linkage 或完整快照缺失时，报告会保持 `BLOCKED`，不能标记为 `READY`。
 
 ## 接入新模型
 

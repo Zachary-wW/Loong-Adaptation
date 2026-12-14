@@ -35,6 +35,7 @@ from .io import (
     require,
     sha256,
 )
+from .linkage import apply_and_fingerprint, tree_files
 from .patch import inspect_patch
 from .snapshot import verify_snapshot
 from .sources import EvidenceSources, from_bundle, from_explicit, load_metadata
@@ -86,7 +87,11 @@ def _label(path: Path, sources: EvidenceSources) -> str:
         ("frozen", sources.frozen),
         ("target", sources.target),
         ("judge-run", sources.judge_run),
+        ("baseline", sources.baseline),
+        ("candidate-snapshot", sources.snapshot),
     ):
+        if root is None:
+            continue
         try:
             return name + "/" + resolved.relative_to(root).as_posix()
         except ValueError:
@@ -185,6 +190,79 @@ def _snapshot_payload(
     }
 
 
+def _linkage_payload(
+    sources: EvidenceSources,
+    patch: Any,
+    snapshot: dict[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    if sources.baseline is None or snapshot is None:
+        missing = []
+        if sources.baseline is None:
+            missing.append("--baseline")
+        if snapshot is None:
+            missing.append("--snapshot")
+        message = f"缺少 {' 和 '.join(missing)}，无法从 BASE 应用补丁并与已验证候选快照比对。"
+        return (
+            {"status": "NOT_PROVEN", "basis": message},
+            {"code": "patch_linkage_not_proven", "message": message},
+        )
+    if patch.blockers:
+        message = "候选补丁未通过静态检查，未执行 BASE → patch → snapshot 链接验证。"
+        return (
+            {"status": "NOT_PROVEN", "basis": message},
+            {"code": "patch_linkage_not_proven", "message": message},
+        )
+    try:
+        actual = apply_and_fingerprint(sources.baseline, sources.patch)
+    except DeliveryError as exc:
+        message = f"BASE → patch → snapshot 链接无法安全验证: {exc}"
+        return (
+            {"status": "NOT_PROVEN", "basis": message},
+            {"code": "patch_linkage_not_proven", "message": message},
+        )
+    expected = snapshot["fingerprint"]
+    if actual != expected:
+        message = "在 BASE 临时副本应用补丁后的内容指纹与已验证候选快照不一致。"
+        return (
+            {
+                "status": "MISMATCH",
+                "basis": message,
+                "result_fingerprint": actual,
+                "snapshot_fingerprint": expected,
+            },
+            {"code": "patch_linkage_not_proven", "message": message},
+        )
+    basis = "已在 BASE 临时副本应用候选补丁，结果内容指纹与已验证候选快照一致。"
+    return (
+        {
+            "status": "PASS",
+            "basis": basis,
+            "result_fingerprint": actual,
+            "snapshot_fingerprint": expected,
+        },
+        None,
+    )
+
+
+def _comparison_by_step(comparison: Any) -> list[dict[str, Any]]:
+    result = []
+    for step in sorted({row.step for row in comparison.rows}):
+        rows = [row for row in comparison.rows if row.step == step]
+        worst = max(rows, key=lambda row: (row.difference, -row.rank))
+        result.append(
+            {
+                "step": step,
+                "ranks": [row.rank for row in rows],
+                "max_absolute_difference": str(worst.difference),
+                "worst_rank": worst.rank,
+                "passed": worst.difference <= comparison.atol
+                if comparison.inclusive
+                else worst.difference < comparison.atol,
+            }
+        )
+    return result
+
+
 def _freshness(now: datetime, judge: JudgeEvidence) -> dict[str, Any]:
     valid = datetime.fromtimestamp(judge.valid_until, tz=timezone.utc)
     stale = judge.stale(now)
@@ -218,6 +296,7 @@ def _build_payload(
     judge = load_judge(sources.judge_run, frozen, target, comparison, now)
     patch = inspect_patch(sources.patch, frozen.contract["write_paths"])
     snapshot = _snapshot_payload(sources, target, judge)
+    patch_linkage, linkage_blocker = _linkage_payload(sources, patch, snapshot)
 
     touched = [*frozen.touched, *target.touched, *judge.touched, sources.patch]
     blockers: list[dict[str, Any]] = []
@@ -277,15 +356,15 @@ def _build_payload(
                 "message": "未提供候选快照，无法重算候选指纹或 Judge 快照摘要。",
             }
         )
-    blockers.append(
-        {
-            "code": "patch_linkage_not_proven",
-            "message": (
-                "没有经过校验的 BASE 树、补丁应用结果和候选快照三方映射，"
-                "不能声称补丁已经生成该候选。"
-            ),
-        }
-    )
+    if linkage_blocker is not None:
+        blockers.append(linkage_blocker)
+    if (
+        sources.baseline is not None
+        and snapshot is not None
+        and patch_linkage["status"] in {"PASS", "MISMATCH"}
+    ):
+        touched.extend(tree_files(sources.baseline, "baseline"))
+        touched.extend(tree_files(sources.snapshot, "candidate snapshot"))
     if frozen.record.get("workflow", {}).get("digest") is None:
         warnings.append(
             {
@@ -323,13 +402,7 @@ def _build_payload(
         },
         "archive_integrity": "PASS",
         "freshness": _freshness(now, judge),
-        "patch_linkage": {
-            "status": "NOT_PROVEN",
-            "basis": (
-                "回放没有在隔离副本中从 BASE 树应用补丁并与候选快照比对，"
-                "补丁 SHA-256 不能单独证明候选来源。"
-            ),
-        },
+        "patch_linkage": patch_linkage,
         "candidate_snapshot": snapshot or {"status": "NOT_PROVIDED"},
     }
     receipts = {
@@ -367,7 +440,7 @@ def _build_payload(
         "schema_version": "1",
         "generated_at": now.astimezone(timezone.utc).isoformat(),
         "title": output_metadata.get("title") or frozen.contract["task_id"] + " 模型适配交付",
-            "summary": output_metadata.get("summary") or defaults["summary"],
+        "summary": output_metadata.get("summary") or defaults["summary"],
         "status": status,
         "task": {
             "task_id": frozen.contract["task_id"],
@@ -380,6 +453,7 @@ def _build_payload(
         },
         "evidence": evidence,
         "comparison": comparison_payload(comparison),
+        "comparison_by_step": _comparison_by_step(comparison),
         "comparison_rows": [
             {
                 "step": row.step,
@@ -550,12 +624,14 @@ def replay(
     metadata: Path | None = None,
     now: str | None = None,
     snapshot: Path | None = None,
+    baseline: Path | None = None,
 ) -> dict[str, Any]:
     sources = from_bundle(bundle)
     sources = replace(
         sources,
         metadata=metadata.resolve(strict=True) if metadata else sources.metadata,
         snapshot=snapshot.resolve(strict=True) if snapshot else sources.snapshot,
+        baseline=baseline.resolve(strict=True) if baseline else sources.baseline,
     )
     return _publish_payload(sources, output, sources.metadata, now)
 
@@ -570,6 +646,7 @@ def export(
     metadata: Path | None = None,
     now: str | None = None,
     snapshot: Path | None = None,
+    baseline: Path | None = None,
 ) -> dict[str, Any]:
     sources = from_explicit(
         frozen,
@@ -578,5 +655,6 @@ def export(
         patch,
         metadata=metadata,
         snapshot=snapshot,
+        baseline=baseline,
     )
     return _publish_payload(sources, output, sources.metadata, now)

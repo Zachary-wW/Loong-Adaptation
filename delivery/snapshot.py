@@ -25,6 +25,7 @@ def _files(root: Path) -> list[Path]:
 
 
 def task_fingerprint(root: Path) -> str:
+    root = root.resolve(strict=True)
     entries: list[list[Any]] = []
     for path in _files(root):
         relative = path.relative_to(root).as_posix()
@@ -36,6 +37,7 @@ def task_fingerprint(root: Path) -> str:
 
 
 def judge_snapshot_digest(root: Path) -> str:
+    root = root.resolve(strict=True)
     manifest: dict[str, Any] = {}
     for path in _files(root):
         info = path.lstat()

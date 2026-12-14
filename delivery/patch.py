@@ -14,6 +14,7 @@ from .io import read_bytes, require
 
 DIFF_HEADER = re.compile(r"^diff --git a/(\S+) b/(\S+)$")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@(?: .*)?$")
+MODE = re.compile(r"^(?:new file mode|deleted file mode|old mode|new mode) ([0-7]{6})$")
 ABSOLUTE_PATH = re.compile(
     r"(?<![A-Za-z0-9._-])(?:"
     r"/(?:Users|home|ssd\d*|mnt|workspace|opt|var|tmp)/[^\s\"'`]+"
@@ -141,6 +142,11 @@ def inspect_patch(path: Path, allowed_paths: list[str]) -> PatchReport:
             continue
         if line.startswith("Binary files ") and line.endswith(" differ"):
             blockers.append(f"binary diff is not reviewable: {current['path']}")
+            continue
+        mode = MODE.match(line)
+        if mode:
+            if mode.group(1) not in {"100644", "100755"}:
+                blockers.append(f"unsupported patch file mode {mode.group(1)}: {current['path']}")
             continue
         if line.startswith("GIT binary patch"):
             blockers.append(f"binary patch is not reviewable: {current['path']}")
