@@ -19,6 +19,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from task import TaskError
 from task.schema import canonical, fields, integer, number, require, text
 
 from workflow.provisioning.execution import (
@@ -53,6 +54,16 @@ def _canonical(value, name, *, directory=None):
         require(path.is_dir(), f"{name} must be a directory")
     elif directory is False:
         require(path.is_file(), f"{name} must be a file")
+    return path
+
+
+def _executable(value, name):
+    """Keep the lexical venv path; resolving it changes the selected runtime."""
+    path = Path(text(value, name))
+    require(path.is_absolute() and ".." not in path.parts,
+            f"{name} must be an absolute lexical path")
+    require(path.is_file() and os.access(path, os.X_OK),
+            f"{name} must name an executable file")
     return path
 
 
@@ -93,8 +104,7 @@ def _template(path):
             "unsupported TARGET template schema_version")
     require(template["isolation"] == ISOLATION, f"TARGET template isolation must be {ISOLATION}")
     repository = _canonical(template["repository"], "TARGET template repository", directory=True)
-    python = _canonical(template["python"], "TARGET template python", directory=False)
-    require(os.access(python, os.X_OK), "TARGET template python is not executable")
+    python = _executable(template["python"], "TARGET template python")
     sandbox = template["sandbox"]
     fields(sandbox, "TARGET template sandbox", ("path", "sha256"))
     sandbox_path = _canonical(sandbox["path"], "TARGET template sandbox.path", directory=False)
@@ -230,6 +240,20 @@ def _read_state(path):
     return value
 
 
+def _saved_request(job, request):
+    saved = json.loads((job / "request.json").read_text())
+    require(saved == request, "TARGET bridge saved request changed")
+    return saved
+
+
+def _check_live(request):
+    budget = request["budget"]
+    require(time.time() < budget["deadline_unix"]
+            and budget["remaining_wall_seconds"] > 0
+            and budget["remaining_gpu_seconds"] > 0,
+            "TARGET request expired before submission")
+
+
 def _reply(state):
     value = {
         "schema_version": PROTOCOL,
@@ -336,7 +360,9 @@ def _submit(request, template, root):
     job = root / key
     state_path = job / "state.json"
     if state_path.exists():
+        _saved_request(job, request)
         return _reconcile(_read_state(state_path), request)
+    _check_live(request)
     evidence = Path(request["evidence"])
     require(not os.path.lexists(evidence), "TARGET evidence already exists before submission")
     temporary = Path(tempfile.mkdtemp(prefix=f".{key}.", dir=root))
@@ -414,6 +440,7 @@ def main(argv=None):
                     return 0
                 state = _submit(request, template, root)
             else:
+                _saved_request(job, request)
                 state = _reconcile(_read_state(state_path), request)
                 if args.operation == "query" or args.operation == "submit":
                     _publish(state_path, state)
@@ -422,7 +449,7 @@ def main(argv=None):
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
             lock.close()
-    except (ExecutionNotReady, OSError, ValueError, KeyError, TypeError) as exc:
+    except (ExecutionNotReady, TaskError, OSError, ValueError, KeyError, TypeError) as exc:
         print(f"TARGET bridge blocked: {exc}", file=sys.stderr)
         return 2
 

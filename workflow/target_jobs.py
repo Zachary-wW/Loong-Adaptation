@@ -1,5 +1,6 @@
 """Durable reconciliation for externally provisioned formal TARGET jobs."""
 
+import copy
 import os
 import subprocess
 import time
@@ -86,6 +87,13 @@ class TargetJobs:
                     f"stale TARGET job reply lowered {name}")
         job.update(job_id=row["job_id"], status=row["status"],
                    cleaned=row["cleaned"], budget=dict(row["budget"]))
+
+    @staticmethod
+    def _static_request(request):
+        value = copy.deepcopy(request)
+        for name in ("remaining_gpu_seconds", "remaining_wall_seconds"):
+            value["budget"].pop(name, None)
+        return value
 
     def _paths(self, key):
         root = Path(self.bridge["evidence_root"]) / self.b["run_id"]
@@ -206,6 +214,7 @@ class TargetJobs:
                 "status": "queued",
                 "cleaned": False,
                 "submitted": False,
+                "request_sha256": sha(canonical(request)),
                 "budget": {"gpu_seconds": 0, "wall_seconds": 0},
             }
             jobs[key] = job
@@ -225,10 +234,14 @@ class TargetJobs:
                 )
                 save(request_path, request)
             elif read(request_path) != request:
-                require(read(request_path)["key"] == key
-                        and read(request_path)["candidate"] == request["candidate"]
-                        and read(request_path)["attempt_id"] == attempt_id,
+                saved = read(request_path)
+                require(job.get("request_sha256") == sha(canonical(saved))
+                        and self._static_request(saved) == self._static_request(request),
                         "submitted TARGET request binding changed")
+            else:
+                saved = read(request_path)
+                require(job.get("request_sha256") == sha(canonical(saved)),
+                        "submitted TARGET request digest changed")
         return job, request
 
     def ensure(self):
@@ -261,6 +274,7 @@ class TargetJobs:
                 require(not os.path.lexists(evidence),
                         "unbound TARGET evidence appeared before submit")
                 may_submit = False
+                job["request_sha256"] = sha(canonical(request))
                 job["submitted"] = True
                 self.workflow.persist()
                 try:

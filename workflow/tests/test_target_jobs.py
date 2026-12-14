@@ -34,6 +34,17 @@ class TargetJobsTests(unittest.TestCase):
         self.assertEqual(job["status"], "succeeded")
         self.assertEqual(job["budget"], {"gpu_seconds": 2, "wall_seconds": 3})
 
+    def test_only_remaining_allowances_are_replay_dynamic(self):
+        first = {"key": "k", "budget": {"gpus": 1, "remaining_gpu_seconds": 9,
+                                        "remaining_wall_seconds": 8}}
+        replay = {"key": "k", "budget": {"gpus": 1, "remaining_gpu_seconds": 2,
+                                         "remaining_wall_seconds": 1}}
+        self.assertEqual(TargetJobs._static_request(first),
+                         TargetJobs._static_request(replay))
+        replay["key"] = "changed"
+        self.assertNotEqual(TargetJobs._static_request(first),
+                            TargetJobs._static_request(replay))
+
 
 if __name__ == "__main__":
     unittest.main()
