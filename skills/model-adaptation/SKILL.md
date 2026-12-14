@@ -1,0 +1,149 @@
+---
+name: model-adaptation
+description: >-
+  Port a model's training stack from a frozen BASE into a target framework.
+  Use for model adaptation, 适配模型, or 移植模型. Align the dataset and sampler,
+  network, and trainer. Use precision-alignment for numerical diagnosis.
+---
+
+# Model adaptation
+
+## Start with the authorized task
+
+If the user asks for a code candidate before formal training acceptance, use
+the run's objective to identify the read-only upstream source and assets, the
+editable candidate checkout, and allowed write paths. Do not wait for a
+formal BASE freeze to start a code-only task. Use the target framework's
+actual builders and run authorized local diagnostics. Deliver the candidate
+diff with the commands and observations that support it. Report untested
+training or precision separately. This path does not authorize GPU use or
+produce a formal receipt.
+
+For a frozen training task:
+
+1. Read the `GOAL.md` and frozen `task.yaml` identified by the trusted handoff.
+   Map `base_paths` to the read-only reference and use `transplant_path`,
+   `landing_dir`, and `write_paths` to locate and bound the candidate edits.
+   Work only in the candidate checkout the handoff authorizes. If the task or
+   checkout is missing or conflicts with the handoff, report the blocker. Do not
+   infer write access from the current directory or invocation arguments.
+2. Use the frozen inputs and effective training settings as the reference.
+   Keep `base_env` and `target_env` separate. If the task authorizes diagnostic
+   runs, use the task-bound entry points and budget. Write diagnostic output
+   outside the frozen inputs and the Judge store.
+3. Use the [rules](#the-three-rules) to choose diagnostics, not to set the
+   acceptance policy. Treat upstream commands as examples, not as ModelAdapter
+   entry points. Use only diagnostics compatible with the frozen task.
+
+## Golden rules
+
+1. **Keep BASE, its assets, and the freeze unchanged.** If the reference needs
+   a correction, report it to the task owner. Changed inputs require a new freeze.
+2. **Diff before you assume.** Before claiming two implementations differ,
+   run a real diff (`sed 's/[[:space:]]*$//'` to kill trailing whitespace) or
+   a standalone reproduction. Most apparent differences are dead code, import
+   paths, or reformatting.
+3. **Separate live code from dead code.** A file can have 76 diff lines that
+   are all in a branch that never executes. Trace the actual runtime path first.
+4. **One variable at a time.** When something diverges, change exactly one
+   thing between runs so the cause is unambiguous.
+5. **Gate every alignment hack.** Parity-only behavior lives behind a default-off
+   env var or CLI flag so production behavior is untouched.
+6. **Identify BASE's *canonical* engine from its own launch scripts and the
+   pristine upstream — not the fork's default code path.** A research fork's
+   `train.py` default is often a local experiment (DDP + `torch.compile`,
+   DeepCompile, …) while `scripts/train.sh` / upstream README show the real
+   engine (e.g. `USE_DEEPSPEED=1` + `configs/zero1.json`). If the observed entry
+   point disagrees with the frozen task, report the mismatch. Do not rebind BASE.
+7. **Check what the historical reference port already achieved** before chasing
+   a divergence. If a prior parity-proven port of the same model exists, diff
+   against it and classify every hunk as dead-code / probe / live-op. Most
+   "differences" resolve to the first two.
+
+## Rule 0 — Framework contract & registration (from-scratch ports)
+
+Before any numerics work, land the model in the target framework's own
+abstractions, or you will fight the framework instead of the math:
+
+- **Enumerate the registries** the framework expects an entry in and register
+  there rather than bolting on a parallel path. In latest LoongForge
+  (`loongforge/embodied/`), the 5 real extension points are:
+  1. `model/<model>/modeling_<model>.py` (`@register_model("<model>")`, auto-imported by `model/registry.py`) and `model/<model>/model_configuration_<model>.py`.
+  2. `train/config_map.py` (`MODEL_SCHEMA` binding model key, YAML file, `ModelConfig`, and `DataConfig`).
+  3. `data/datasets/dataset_builder.py` (`_DATASET_STRATEGY_LOADERS` selected via `--dataset-strategy` for custom schemas; reuse `"default"` for stock LeRobot datasets).
+  4. `data/datasets/sampler_builder.py` (`@register_sampler_builder("<model>")` only when custom sampling order is required).
+  5. `train/trainers/trainer_builder.py` (`_TRAINER_CLASSES` — prefer reusing `FinetuneTrainer`, which already supports `--distributed-strategy {ddp, fsdp, deepspeed}`, `--deepspeed-config`, and `--loss-log-rank`).
+  For registration diagnostics, exercise the candidate's actual framework
+  builders and Trainer construction. Ask the trusted runtime to run Functional
+  and Data checks on the snapshot. A successful local build is not a receipt.
+- **Probe the framework's contracts**: what does `_wrap_model_for_training`
+  guarantee? Who owns `zero_grad` / clipping / `step()`? What signature must
+  `forward` have, and which kwargs get silently dropped if unaccepted? Silently
+  dropped kwargs are the dangerous case (e.g. an `iteration` that seeds the
+  deterministic noise RNG).
+- **Enumerate launcher env deltas** between BASE's script and the transplant's
+  example script: `PYTORCH_CUDA_ALLOC_CONF`, `CUBLAS_WORKSPACE_CONFIG`,
+  `DISABLE_ADDMM_CUDA_LT`, `CUDA_DEVICE_MAX_CONNECTIONS`, `TORCHINDUCTOR_*`,
+  NCCL vars. These can change numerics and are invisible in a code diff, so list
+  them — but **rank them below dtype/precision differences, and verify by single
+  variable before believing one.** Measured counter-example: adding
+  `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` to one side of a 30-layer
+  bf16 video-diffusion tower left step-1 loss **bit-identical** (8.723114 /
+  1.162246 / 7.560868 with and without). The "different allocator → different
+  tensor alignment → different cuBLASLt kernel → 1-ULP drift" story is plausible
+  and is a real mechanism in principle, but it did NOT fire here. A step-1
+  forward mismatch that survives identical inputs and identical weights should
+  send you first to **the dtype the parameters are actually held in during the
+  forward** (bf16-direct params vs fp32 params + autocast) — but settle that by
+  *reading the model builder / wrapper code*, which is free, before spending
+  another 8-GPU run. In this port both engines turned out to hold bf16 params and
+  neither autocasted, so that hypothesis died too — see
+  `rules/03-trainer-alignment.md`. The rule that survived both dead hypotheses:
+  **a cross-engine loss number is not a parity datapoint at all.**
+
+- **Note engine capability gaps early.** LoongForge natively supports
+  `--distributed-strategy {ddp, fsdp, deepspeed}` (`distributed/deepspeed.py`,
+  `train/trainers/base_trainer.py`) and `--loss-log-rank`. Report an unsupported
+  task-bound engine rather than substitute a different training path.
+
+## The three rules
+
+Apply in order. Each has a detailed playbook in `rules/`.
+
+- **Rule 1 — Dataset & sampling alignment** (`rules/01-dataset-sampling-alignment.md`)
+  Make the transplant emit the same samples in the same order: dataset
+  indexing/bounds, video/media decode, transforms/normalization, anchor
+  sampling RNG, distributed sharding, worker seeding, drop_last geometry.
+
+- **Rule 2 — Network / architecture (组网) alignment** (`rules/02-network-architecture-alignment.md`)
+  Make the module tree and every live forward op numerically equivalent:
+  precision of critical ops (rope, norm, loss), attention backend, config
+  eps/hyperparams, frozen-module definitions.
+
+- **Rule 3 — Trainer alignment** (`rules/03-trainer-alignment.md`)
+  Make the training loop equivalent: model wrapping (DDP/DeepSpeed/FSDP),
+  optimizer construction + param groups, scheduler, grad clipping, grad
+  accumulation, loss logging semantics, distributed engine construction.
+
+## Workflow
+
+1. Map the data, model, and Trainer paths in BASE and the candidate. For a new
+   port, start with Rule 0, then apply Rules 1 through 3 as needed.
+2. For a code-only task, deliver the candidate diff and observed diagnostics
+   to the caller. For a frozen training task, report the candidate and relevant
+   observations through the trusted handoff.
+   Runtime snapshots the candidate. The [Judge](../../judge/README.md) reads
+   that snapshot to decide the required checks. Do not publish receipts yourself.
+3. When the required Functional and Data checks pass, hand off the current
+   candidate and its results to [precision-alignment](../precision-alignment/SKILL.md).
+   Do not reuse results from another candidate. If the runtime cannot perform
+   a check, report the blocker.
+
+## Tools
+
+`tools/` holds runnable reference implementations (from a real port) — see
+`tools/README.md`. For Rule 1: the sampler-order / real-sampler-index /
+double-shard probes (CPU-only templates with `EDIT-ME` markers). For Rule 2/3:
+`codenorm.py` + `diff_live_code.sh`, which normalize away formatting so a
+per-file diff shows only real code changes (project-independent — run this
+*before* claiming two implementations differ).

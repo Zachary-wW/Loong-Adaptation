@@ -1,0 +1,102 @@
+# Reference for the generated PR-01 contract. This file is not a runnable task.
+# Use README.md to create the V3.1 input and generate a bound contract.
+schema_version: '1'
+task_id: giga-brain07-train
+model: giga-brain0.7
+scope: train
+evidence_kind: official_base
+
+base_paths:
+  - path: null
+    version: null
+    sha256: null
+transplant_path: null
+landing_dir: loongforge/embodied
+write_paths:
+  - loongforge/embodied
+  - WORK_LOG.md
+
+base_env:
+  python: null
+  python_version: null
+  version: null
+  manifest:
+    path: null
+    version: null
+target_env:
+  python: null
+  python_version: null
+  version: null
+  manifest:
+    path: null
+    version: null
+
+assets:
+  dataset:
+    path: null
+    version: null
+  checkpoint:
+    path: null
+    version: null
+  tokenizer:
+    path: null
+    version: null
+  config:
+    path: null
+    version: null
+  # Bind an owner-reviewed collector/probe if the official entrypoint needs it.
+  # Remove this optional binding only if collection is already part of BASE.
+  probe:
+    path: null
+    version: null
+
+base_launch:
+  entrypoint: null
+  cwd: null
+  args: null
+  env:
+    CUDA_VISIBLE_DEVICES: null
+  timeout_seconds: null
+  artifacts: []
+
+target_launch:
+  status: pending_candidate
+  framework: LoongForge
+  entrypoint_constraint: >-
+    Bind an owner-reviewed native LoongForge training entrypoint inside the
+    immutable candidate. Use this contract's training and asset semantics.
+    Runtime must reject an entrypoint or effective configuration replacement.
+  bind_before: formal_acceptance
+
+training:
+  seed: null
+  precision: null
+  micro_batch_size: null
+  world_size: null
+  gradient_accumulation_steps: null
+  optimizer:
+    name: null
+    config: {}
+  scheduler:
+    name: null
+    config: {}
+  step_unit: global_optimizer_step
+  start_step: null
+  steps: null
+  gradient_capture: null
+  lr_capture: null
+  sample_ids_by_rank: null
+
+comparison:
+  mode: deterministic
+  base_repetitions: 2
+  rule:
+    kind: fp32_bits
+
+budget:
+  gpus: null
+  min_free_memory_mib: 81920
+  max_base_runs: 2
+  max_gpu_hours: null
+  max_wall_seconds: null
+  max_repair_rounds: null

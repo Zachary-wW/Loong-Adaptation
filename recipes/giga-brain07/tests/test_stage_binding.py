@@ -1,0 +1,719 @@
+"""CPU-only checks for the owner-bound GigaBrain staging CLI."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from hashlib import sha256
+from pathlib import Path
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[3]
+STAGE = ROOT / "recipes/giga-brain07/stage_binding.py"
+TEMPLATE = ROOT / "recipes/giga-brain07/task.yaml"
+
+CPU_TRAINER = '''
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+class DefaultSampler:
+    epoch = 0
+
+class Loss:
+    ndim = 0
+
+    def __init__(self, value):
+        self.value = value
+
+    def detach(self):
+        return self
+
+    def item(self):
+        return self.value
+
+class Trainer:
+    def __init__(self, **kwargs):
+        cpu = os.environ.get("ACCELERATE_USE_CPU") == "true"
+        self.accelerator = SimpleNamespace(
+            device="cpu" if cpu else "cuda:0", num_processes=1, process_index=0,
+            distributed_type="NO" if cpu else "FSDP", is_fsdp2=not cpu,
+            mixed_precision="no", sync_gradients=True,
+            backward=lambda loss: None, prepare_data_loader=lambda loader: loader,
+        )
+        self.num_processes = self.gradient_accumulation_steps = 1
+        self.process_index = 0
+        self.distributed_type = self.accelerator.distributed_type
+        self.optimizer = SimpleNamespace(
+            param_groups=[{"lr": 2.5e-5}], step_was_skipped=False,
+            step=lambda: None, zero_grad=lambda: None,
+        )
+        self.scheduler = SimpleNamespace(last_epoch=0, step=self.advance_scheduler)
+
+    @classmethod
+    def load(cls, config):
+        assert os.environ.get("MODELADAPTER_CONTRACT"), "CPU planner must not load training"
+        return cls(**config['train'])
+
+    def advance_scheduler(self):
+        self.scheduler.last_epoch += 1
+
+    def forward_step(self, batch):
+        return Loss(0.123456789876543 + batch["index"][0])
+
+    def get_dataloaders(self, data):
+        assert data["synced"], "missing native state input sync"
+        class Loader:
+            dataset = object()
+            batch_sampler = SimpleNamespace(sampler=DefaultSampler())
+
+            def __iter__(self):
+                for index in (7, 11, 7):
+                    yield {"index": [index]}
+                raise AssertionError("CPU planner or native window consumed an extra batch")
+        return Loader()
+'''
+
+CPU_OFFICIAL = '''
+import argparse
+from itertools import islice
+from pathlib import Path
+
+from giga_train import load_config
+from gigabrain07 import GigaBrain07Trainer, _sync_state_input_config
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--config", required=True)
+config = load_config(parser.parse_args().config)
+trainer = GigaBrain07Trainer.load(config)
+data = config["dataloaders"]["train"]
+_sync_state_input_config(data, config["models"])
+for current, batch in enumerate(islice(trainer.get_dataloaders(data), config["train"]["max_steps"]), 1):
+    trainer.cur_step = current
+    loss = trainer.forward_step(batch)
+    trainer.accelerator.backward(loss)
+    trainer.optimizer.step()
+    trainer.scheduler.step()
+    trainer.optimizer.zero_grad()
+checkpoint = Path(config.project_dir) / "models/checkpoint-test/weights"
+checkpoint.parent.mkdir(parents=True)
+checkpoint.write_bytes(b"CPU fixture checkpoint")
+'''
+
+
+class StageBindingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="stage-binding-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.artifacts = self.root / "artifacts"
+        self.docker = self.root / "docker"
+        self.cuda_include = self.root / "cuda/include"
+        self.cuda_include.mkdir(parents=True)
+        (self.cuda_include / "cuda.h").write_text("/* fixture */\n")
+        self.ptxas = self.cuda_include.parent / "bin/ptxas"
+        self.ptxas.parent.mkdir()
+        self.ptxas.write_text("#!/bin/dash\nexit 0\n")
+        self.ptxas.chmod(0o755)
+        self.cuda_include_alias = self.root / "cuda-include"
+        self.cuda_include_alias.symlink_to(self.cuda_include)
+
+        for name in ("giga-brain-0", "giga-train", "giga-datasets", "giga-models"):
+            source = self.artifacts / name
+            source.mkdir(parents=True)
+            (source / "SOURCE.txt").write_text(name)
+        model = self.artifacts / "giga-brain-0"
+        (model / "scripts").mkdir()
+        (model / "scripts/train.py").write_text("print('native entrypoint')\n")
+        (model / "configs").mkdir()
+        (model / "configs/giga_brain_0_07_a2d_finetune.py").write_text("CONFIG = True\n")
+        shims = self.artifacts / "envs/gb0_shims"
+        shims.mkdir(parents=True)
+        (shims / "README").write_text("fixture shims\n")
+
+        dataset = self.artifacts / "data/agibot-world/AgiBotWorldLerobot_v30/agibotworld/task_327"
+        dataset.mkdir(parents=True)
+        (dataset / "meta").mkdir()
+        (dataset / "meta/info.json").write_text('{"episodes": 1}\n')
+        norm_stats = self.artifacts / "data/agibot-world/AgiBotWorldLerobot/agibot_a2d_norm_stats.json"
+        norm_stats.parent.mkdir(parents=True)
+        norm_stats.write_text("{}\n")
+        for relative in (
+            "ckpt/open-gigaai/GigaBrain-0.7-3.5B-Base/config.json",
+            "ckpt/paligemma-3b-pt-224/tokenizer.model",
+            "ckpt/physical-intelligence/fast/tokenizer.json",
+        ):
+            path = self.artifacts / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("fixture\n")
+
+        (self.docker / "configs/native_a2d_one_step").mkdir(parents=True)
+        (self.docker / "configs/native_a2d_one_step/config.json").write_text(json.dumps({
+            "train": {
+                "max_steps": 1, "mixed_precision": "no",
+                "gradient_accumulation_steps": 1,
+            },
+            "launch": {"gpu_ids": [0]},
+            "dataloaders": {"train": {
+                "batch_size_per_gpu": 1, "num_workers": 0,
+                "persistent_workers": False,
+                "data_or_config": [{"data_path": str(dataset)}],
+                "transform": {
+                    "norm_cfg": {"norm_stats_path": {"0": str(norm_stats), "1": str(norm_stats)}},
+                    "prompt_cfg": {
+                        "tokenizer_model_path": str(self.artifacts / "ckpt/paligemma-3b-pt-224"),
+                        "fast_tokenizer_path": str(self.artifacts / "ckpt/physical-intelligence/fast"),
+                    },
+                },
+            }},
+            "models": {"pretrained": str(self.artifacts / "ckpt/open-gigaai/GigaBrain-0.7-3.5B-Base")},
+            "optimizers": {
+                "type": "AdamW", "betas": ["__tuple__", 0.9, 0.95], "lr": 2.5e-5,
+                "eps": 1e-8, "weight_decay": 1e-10,
+            },
+            "schedulers": {
+                "type": "WarmupCosineScheduler", "warmup_steps": 10,
+                "decay_steps": 300, "end_value": 0.1,
+            },
+        }))
+        (self.docker / "target").mkdir()
+        for role in ("base", "target"):
+            executable = self.docker / "envs" / role / "bin/python"
+            executable.parent.mkdir(parents=True)
+            executable.symlink_to(sys.executable)
+
+        self.probe = model / "probe.py"
+        self.probe.write_text("print('probe')\n")
+        self.sample_plan = self.root / "sample-plan.json"
+        self.sample_plan.write_text(json.dumps({"sample_ids_by_rank": {"0": ["explicit-sample-0"]}}))
+        self.output = self.root / "bound-task.yaml"
+        self.target = self.root / "LoongForge"
+        self.target.mkdir()
+        self.input_task = self.root / "v31-task.yaml"
+        self.write_task_input()
+
+    def task_input_value(self) -> dict[str, object]:
+        return {
+            "model": "giga-brain0.7",
+            "base_paths": [
+                str(self.artifacts / name)
+                for name in ("giga-brain-0", "giga-train", "giga-datasets", "giga-models")
+            ],
+            "transplant_path": str(self.target),
+            "landing_dir": "loongforge/embodied",
+            "scope": "all",
+            "base_env": str(self.docker / "envs/base/bin/python"),
+            "target_env": str(self.docker / "envs/target/bin/python"),
+            "tokenizer": str(self.artifacts / "ckpt/paligemma-3b-pt-224"),
+            "ckpt": str(self.artifacts / "ckpt/open-gigaai/GigaBrain-0.7-3.5B-Base"),
+            "datasets": str(
+                self.artifacts
+                / "data/agibot-world/AgiBotWorldLerobot_v30/agibotworld/task_327"
+            ),
+        }
+
+    def write_task_input(self, **changes: object) -> None:
+        value = {**self.task_input_value(), **changes}
+        self.input_task.write_text(yaml.safe_dump(value, sort_keys=False))
+
+    def run_cli(self, *extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                sys.executable,
+                str(STAGE),
+                "--sample-plan",
+                str(self.sample_plan),
+                "--output",
+                str(self.output),
+                "--artifacts-root",
+                str(self.artifacts),
+                "--docker-root",
+                str(self.docker),
+                "--probe",
+                str(self.probe),
+                "--cuda-include",
+                str(self.cuda_include),
+                *extra,
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def run_task_cli(
+        self, *extra: str, output: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                sys.executable,
+                str(STAGE),
+                "--task",
+                str(self.input_task),
+                "--sample-plan",
+                str(self.sample_plan),
+                "--output",
+                str(output or self.output),
+                "--probe",
+                str(self.probe),
+                "--cuda-include",
+                str(self.cuda_include),
+                *extra,
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def setup_v2(self) -> tuple[Path, Path]:
+        self.probe = STAGE.with_name("native_giga07.py")
+        model = self.artifacts / "giga-brain-0"
+        train = self.artifacts / "giga-train/giga_train"
+        (train / "trainers").mkdir(parents=True)
+        (train / "trainers/trainer.py").write_text(CPU_TRAINER)
+        (train / "__init__.py").write_text('''
+import json
+from pathlib import Path
+
+class Config(dict):
+    __getattr__ = dict.__getitem__
+    __setattr__ = dict.__setitem__
+
+    def save(self, output):
+        Path(output).write_text(json.dumps(self))
+
+def load_config(path):
+    config = Config(json.loads(Path(path).read_text()))
+    betas = config['optimizers']['betas']
+    if betas[0] == '__tuple__':
+        config['optimizers']['betas'] = betas[1:]
+    return config
+''')
+        (model / "gigabrain07.py").write_text('''
+from giga_train.trainers.trainer import Trainer as GigaBrain07Trainer
+def _sync_state_input_config(data, model):
+    data["synced"] = True
+GigaBrain07Trainer.__module__ = __name__
+''')
+        (model / "scripts/train.py").write_text(CPU_OFFICIAL)
+        (self.artifacts / "envs/gb0_shims/torch.py").write_text('''
+from types import SimpleNamespace
+cuda = SimpleNamespace(is_available=lambda: False)
+''')
+        config = self.root / "owner-approved.json"
+        value = json.loads((self.docker / "configs/native_a2d_one_step/config.json").read_text())
+        value["train"]["max_steps"] = 3
+        value["runners"] = ["gigabrain07.GigaBrain07Trainer"]
+        config.write_text(json.dumps(value))
+        self.sample_plan.unlink()
+        return config, self.root / "v2-stage"
+
+    def collect_v2(self, config: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([
+            sys.executable, "-B", str(STAGE.with_name("collect_sample_plan.py")),
+            "--schema-version", "2", "--task", str(self.input_task),
+            "--steps", "3", "--config", str(config), "--output", str(self.sample_plan),
+        ], cwd=ROOT, capture_output=True, text=True, timeout=30)
+
+    def bind_v2(self, config: Path, stage: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+        return self.run_task_cli(
+            "--schema-version", "2", "--config", str(config), "--docker-root", str(stage),
+            "--steps", "3", "--base-repetitions", "2", "--target-repetitions", "1", *extra,
+        )
+
+    def test_v2_native_plan_bind_and_cpu_fixture_round_trip(self) -> None:
+        config, stage = self.setup_v2()
+        approved = config.read_bytes()
+        result = self.collect_v2(config)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        plan = json.loads(self.sample_plan.read_text())
+        self.assertEqual(plan["sample_ids_by_rank"], {"0": ["7", "11", "7"]})
+        result = self.bind_v2(config, stage)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        task = yaml.safe_load(self.output.read_text())
+        self.assertEqual(task["evidence_kind"], "official_base")
+        self.assertEqual(task["training"]["sample_ids_by_rank"], plan["sample_ids_by_rank"])
+        self.assertEqual(task["comparison"], {
+            "base_repetitions": 2, "target_repetitions": 1,
+            "rule": {"kind": "absolute_difference", "metric": "total_loss", "atol": 0.01, "inclusive": False},
+        })
+        self.assertEqual(task["target_launch"]["status"], "pending_candidate")
+        self.assertEqual(task["base_launch"]["artifacts"], ["checkpoint.json", "native-observation.json"])
+        self.assertEqual(config.read_bytes(), approved)
+        self.assertEqual(task["assets"]["approved_config"]["path"], str(config))
+        stage_root = Path(task["assets"]["config"]["path"]).parent
+        staged_plan = stage_root / "sample-plan.json"
+        self.assertEqual(staged_plan.read_bytes(), self.sample_plan.read_bytes())
+        self.assertEqual((stage_root / "approved-config.json").read_bytes(), approved)
+
+        # Use the real task CLI and staged collector in a separate CPU contract.
+        # The fixture's native doubles report accelerator fields, but never use CUDA.
+        task["evidence_kind"] = "local_fixture"
+        task["budget"].update(gpus=0, max_gpu_hours=0)
+        task["base_launch"]["entrypoint"] = task["assets"]["probe"]["path"]
+        task["base_launch"]["args"].remove("{probe}")
+        task["base_launch"]["env"].pop("CUDA_VISIBLE_DEVICES")
+        fixture_task = self.root / "fixture-task.yaml"
+        fixture_task.write_text(yaml.safe_dump(task))
+        frozen = self.root / "fixture-frozen"
+
+        def task_cli(action, expected=0):
+            args = ["--frozen", str(frozen)] if action == "verify" else [
+                "--task", str(fixture_task), "--output", str(frozen), "--allow-fixture",
+            ]
+            result = subprocess.run([str(ROOT / "scripts/run.sh"), action, *args], cwd=ROOT,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+            return result
+
+        task_cli("preflight")
+        result = json.loads(task_cli("prepare").stdout)
+        self.assertEqual(result["evidence_kind"], "local_fixture")
+        self.assertFalse(result["formal_acceptance"])
+        task_cli("verify")
+        for repetition in ("run-001", "run-002"):
+            run = frozen / "baseline" / repetition
+            metrics = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]
+            self.assertEqual(metrics, [
+                {"step": step, "rank": 0, "metrics": {"total_loss": loss}}
+                for step, loss in enumerate([7.123456789876543, 11.123456789876543, 7.123456789876543])
+            ])
+            native = json.loads((run / "native-observation.json").read_text())
+            self.assertEqual(native["sample_plan"]["sha256"], sha256(staged_plan.read_bytes()).hexdigest())
+            self.assertEqual(native["sample_events"], [
+                {"ordinal": step + 1, "step": step, "rank": 0, "identity": identity}
+                for step, identity in enumerate(["7", "11", "7"])
+            ])
+            self.assertTrue(json.loads((run / "checkpoint.json").read_text())["files"])
+        for path in (config, staged_plan):
+            original = path.read_bytes()
+            path.write_bytes(original + b"\n")
+            self.assertIn("immutable input changed", task_cli("verify", expected=2).stderr)
+            path.write_bytes(original)
+
+    def test_v2_binding_rejects_unapproved_inputs_and_excess_repetitions(self) -> None:
+        config, stage = self.setup_v2()
+        result = self.collect_v2(config)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = self.bind_v2(config, stage, "--base-repetitions", "3")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("budget cap", result.stderr)
+        self.assertFalse(stage.exists())
+        self.assertEqual(self.bind_v2(config, self.artifacts / "stage").returncode, 2)
+        self.assertFalse((self.artifacts / "stage").exists())
+        raw = config.read_bytes()
+        for path in (config, self.artifacts / "giga-train/SOURCE.txt"):
+            original = path.read_bytes()
+            path.write_bytes(original + b"\n")
+            result = self.bind_v2(config, stage)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("provenance differs", result.stderr)
+            self.assertFalse(self.output.exists())
+            path.write_bytes(original)
+        self.assertEqual(config.read_bytes(), raw)
+        result = self.bind_v2(config, stage, "--target-repetitions", "3")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        task = yaml.safe_load(self.output.read_text())
+        self.assertEqual(task["comparison"]["base_repetitions"], 2)
+        self.assertEqual(task["comparison"]["target_repetitions"], 3)
+        self.assertEqual(task["budget"]["max_base_runs"], 2)
+
+    def test_v2_short_loader_publishes_no_plan(self) -> None:
+        config, _ = self.setup_v2()
+        trainer = self.artifacts / "giga-train/giga_train/trainers/trainer.py"
+        trainer.write_text(trainer.read_text().replace("for index in (7, 11, 7):", "for index in (7, 11):")
+                           .replace('raise AssertionError("CPU planner or native window consumed an extra batch")', "return"))
+        result = self.collect_v2(config)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("ended before V2 step 2", result.stderr)
+        self.assertFalse(self.sample_plan.exists())
+
+    def test_generates_bound_task_with_real_probe_arguments(self) -> None:
+        template_before = TEMPLATE.read_bytes()
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("BOUND_TASK_WRITTEN", result.stdout)
+
+        task = yaml.safe_load(self.output.read_text())
+        self.assertEqual(task["evidence_kind"], "official_base")
+        self.assertEqual(task["training"]["sample_ids_by_rank"], {"0": ["explicit-sample-0"]})
+        self.assertEqual(task["training"]["precision"], "fp32")
+        self.assertEqual(task["training"]["steps"], 1)
+        self.assertEqual(task["comparison"]["base_repetitions"], 2)
+        self.assertEqual(
+            task["base_launch"]["args"],
+            [
+                "{probe}",
+                "--config",
+                "{config}",
+                "--entrypoint",
+                str(self.artifacts / "giga-brain-0/scripts/train.py"),
+                "--output",
+                "{output_dir}",
+            ],
+        )
+        self.assertEqual(TEMPLATE.read_bytes(), template_before)
+
+    def test_v31_task_binds_single_worker_fsdp2_launcher_and_preserves_floats(self) -> None:
+        result = self.run_task_cli()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        from task.preflight import fingerprint
+        from task.schema import load
+
+        task = load(self.output)
+        launch = task["base_launch"]
+        collector = Path(task["assets"]["probe"]["path"])
+        launcher = Path(launch["entrypoint"])
+        self.assertEqual(launcher, collector.with_name("launch_fsdp2.py"))
+        self.assertEqual(launch["args"][0], "{probe}")
+        from unittest.mock import patch
+        import runpy
+
+        args = [str(collector), "--config", task["assets"]["config"]["path"]]
+        with patch.object(sys, "argv", [str(launcher), *args]), patch("os.execv") as execv, \
+                patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as compile_probe:
+            with self.assertRaises(SystemExit):
+                runpy.run_path(str(launcher), run_name="__main__")
+        self.assertEqual(compile_probe.call_args.args[0][-1], "--check-cuda-build")
+        executable, command = execv.call_args.args
+        self.assertEqual(executable, sys.executable)
+        self.assertEqual(command[3:6], ["-m", "accelerate.commands.launch", "--use_fsdp"])
+        for flag, value in (("--fsdp_version", "2"), ("--num_processes", "1"), ("--gpu_ids", "0")):
+            self.assertEqual(command[command.index(flag) + 1], value)
+        self.assertEqual(command[-len(args):], args)
+        self.assertIn("/usr/sbin", launch["env"]["PATH"].split(os.pathsep))
+        stage = next(item for item in task["base_paths"] if item["path"] == str(launcher.parent))
+        self.assertEqual(stage["sha256"], fingerprint(launcher.parent))
+        optimizer = task["training"]["optimizer"]["config"]
+        for key, expected in {"lr": 2.5e-5, "eps": 1e-8, "weight_decay": 1e-10}.items():
+            self.assertIs(type(optimizer[key]), float)
+            self.assertEqual(optimizer[key], expected)
+
+    def test_launcher_does_not_start_accelerate_after_cuda_build_failure(self) -> None:
+        import runpy
+        from unittest.mock import patch
+
+        launcher = STAGE.with_name("launch_fsdp2.py")
+        main = runpy.run_path(str(launcher))["main"]
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1)), \
+                patch("os.execv") as execv:
+            self.assertEqual(main(["collector.py"]), 2)
+        execv.assert_not_called()
+
+    def test_missing_probe_fails_closed(self) -> None:
+        self.probe.unlink()
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("BLOCKED", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_binding_canonicalizes_cuda_include_and_refuses_a_missing_header(self) -> None:
+        result = self.run_task_cli("--cuda-include", str(self.cuda_include_alias))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        task = yaml.safe_load(self.output.read_text())
+        self.assertEqual(task["base_launch"]["env"]["CPATH"], str(self.cuda_include))
+        (self.cuda_include / "cuda.h").unlink()
+        rejected = self.root / "rejected.yaml"
+        result = self.run_task_cli("--cuda-include", str(self.cuda_include_alias), output=rejected)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("cuda.h", result.stderr)
+        self.assertFalse(rejected.exists())
+
+    def test_existing_output_requires_force(self) -> None:
+        self.output.write_text("sentinel\n")
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("use --force", result.stderr)
+        self.assertEqual(self.output.read_text(), "sentinel\n")
+
+    def test_binding_requires_executable_ptxas_from_selected_toolkit(self) -> None:
+        result = self.run_task_cli("--cuda-include", str(self.cuda_include_alias))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        task = yaml.safe_load(self.output.read_text())
+        self.assertEqual(task["base_launch"]["env"].get("TRITON_PTXAS_PATH"), str(self.ptxas))
+        self.ptxas.chmod(0o644)
+        rejected = self.root / "rejected.yaml"
+        result = self.run_task_cli(output=rejected)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("ptxas", result.stderr)
+        self.assertFalse(rejected.exists())
+
+    def test_generated_task_preflight_uses_staged_assets_and_controlled_gpu(self) -> None:
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        task_path = self.output
+        fake_smi = self.root / "bin/nvidia-smi"
+        fake_smi.parent.mkdir()
+        fake_smi.write_text("#!/bin/dash\nprintf '0,GPU-stage-test\\n'\n")
+        fake_smi.chmod(0o755)
+        from task import TaskError
+        from task.preflight import preflight
+        from task.schema import load
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = str(fake_smi.parent) + os.pathsep + old_path
+        self.addCleanup(lambda: os.environ.__setitem__("PATH", old_path))
+        task = load(task_path)
+        contract = preflight(task, task_path, self.root / "preflight-output")
+        self.assertEqual(contract["gpu_inventory"]["selected_uuids"], ["GPU-stage-test"])
+        self.assertEqual(contract["base_launch"]["artifacts"], ["checkpoint.json"])
+        self.assertTrue(any("task-stages" in item["path"] for item in contract["base_paths"]))
+        self.assertTrue(any("asset-stages" in item["path"] for item in contract["base_paths"]))
+        bundle = Path(next(item["path"] for item in task["base_paths"]
+                           if item["version"] == "native-giga07-bound-assets"))
+        staged_config = json.loads(Path(task["assets"]["config"]["path"]).read_text())
+        transform = staged_config["dataloaders"]["train"]["transform"]
+        self.assertTrue(transform["norm_cfg"]["norm_stats_path"]["1"].startswith(str(bundle)))
+        self.assertTrue(transform["prompt_cfg"]["fast_tokenizer_path"].startswith(str(bundle)))
+        for path in (bundle / "agibot_a2d_norm_stats.json", bundle / "fast/tokenizer.json"):
+            original = path.read_bytes()
+            path.write_text("tampered\n")
+            with self.assertRaises(TaskError) as caught:
+                preflight(load(task_path), task_path, self.root / "preflight-output")
+            self.assertIn("digest mismatch for base_paths", str(caught.exception))
+            path.write_bytes(original)
+
+    def test_v31_task_binds_supplied_paths_and_converts_scope(self) -> None:
+        (self.docker / "target").rmdir()
+        supplied = self.task_input_value()
+        input_before = self.input_task.read_bytes()
+
+        result = self.run_task_cli()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.input_task.read_bytes(), input_before)
+        self.assertEqual(json.loads(result.stdout)["scope"], "train")
+        task = yaml.safe_load(self.output.read_text())
+        self.assertEqual(task["scope"], "train")
+        self.assertEqual(task["transplant_path"], supplied["transplant_path"])
+        self.assertEqual(task["landing_dir"], supplied["landing_dir"])
+        self.assertEqual(
+            [item["path"] for item in task["base_paths"][:4]], supplied["base_paths"]
+        )
+        self.assertEqual(task["base_env"]["python"], supplied["base_env"])
+        self.assertEqual(task["target_env"]["python"], supplied["target_env"])
+        self.assertTrue(Path(str(supplied["base_env"])).is_symlink())
+        for name, field in (
+            ("dataset", "datasets"),
+            ("checkpoint", "ckpt"),
+            ("tokenizer", "tokenizer"),
+        ):
+            self.assertEqual(task["assets"][name]["path"], supplied[field])
+        self.assertNotEqual(task["transplant_path"], str(self.docker / "target"))
+        self.assertEqual(task["target_launch"]["status"], "pending_candidate")
+        self.assertNotIn("entrypoint", task["target_launch"])
+        self.assertEqual(
+            task["base_launch"]["cwd"], str(self.artifacts / "giga-brain-0")
+        )
+        fake_smi = self.root / "v31-bin/nvidia-smi"
+        fake_smi.parent.mkdir()
+        fake_smi.write_text("#!/bin/dash\nprintf '0,GPU-v31-test\\n'\n")
+        fake_smi.chmod(0o755)
+        from task.preflight import preflight
+        from task.schema import load
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = str(fake_smi.parent) + os.pathsep + old_path
+        self.addCleanup(lambda: os.environ.__setitem__("PATH", old_path))
+        contract = preflight(load(self.output), self.output, self.root / "preflight-v31")
+        self.assertEqual(contract["transplant_path"], str(self.target))
+        self.assertEqual(contract["base_env"]["python"], supplied["base_env"])
+        self.assertTrue(self.target.is_dir())
+
+    def test_v31_task_rejects_output_overlapping_inputs(self) -> None:
+        input_before = self.input_task.read_bytes()
+        candidates = (
+            self.input_task,
+            self.artifacts
+            / "data/agibot-world/AgiBotWorldLerobot_v30/agibotworld/task_327/generated.yaml",
+            self.target / "generated.yaml",
+        )
+        for output in candidates:
+            with self.subTest(output=output):
+                result = self.run_task_cli(output=output)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("output overlaps an immutable input", result.stderr)
+                self.assertFalse(output.exists() and output != self.input_task)
+        self.assertEqual(self.input_task.read_bytes(), input_before)
+
+    def test_v31_task_rejects_config_for_wrong_assets(self) -> None:
+        config_path = self.docker / "configs/native_a2d_one_step/config.json"
+        original = config_path.read_text()
+        changes = (
+            (
+                "checkpoint",
+                ("models", "pretrained"),
+                str(self.root / "wrong-checkpoint"),
+                "models/pretrained",
+            ),
+            (
+                "dataset",
+                ("dataloaders", "train", "data_or_config", 0, "data_path"),
+                str(self.root / "wrong-dataset"),
+                "dataloaders/train/data_or_config/0/data_path",
+            ),
+            (
+                "tokenizer",
+                (
+                    "dataloaders",
+                    "train",
+                    "transform",
+                    "prompt_cfg",
+                    "tokenizer_model_path",
+                ),
+                str(self.root / "wrong-tokenizer"),
+                "dataloaders/train/transform/prompt_cfg/tokenizer_model_path",
+            ),
+        )
+        try:
+            for name, keys, wrong, expected in changes:
+                with self.subTest(asset=name):
+                    value = json.loads(original)
+                    current = value
+                    for key in keys[:-1]:
+                        current = current[key]
+                    current[keys[-1]] = wrong
+                    config_path.write_text(json.dumps(value))
+                    result = self.run_task_cli()
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn(expected, result.stderr)
+                    self.assertFalse(self.output.exists())
+        finally:
+            config_path.write_text(original)
+
+    def test_v31_task_input_is_strict_and_preserved(self) -> None:
+        valid = self.input_task.read_text()
+        input_before = self.input_task.read_bytes()
+        cases = (
+            ("duplicate", valid + "scope: all\n", "duplicate V3.1 key: scope"),
+            ("unknown", valid + "extra: rejected\n", "unknown: extra"),
+        )
+        try:
+            for name, content, expected in cases:
+                with self.subTest(case=name):
+                    self.input_task.write_text(content)
+                    result = self.run_task_cli()
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn(expected, result.stderr)
+                    self.assertFalse(self.output.exists())
+            self.write_task_input(scope="train")
+            result = self.run_task_cli()
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("input scope must remain 'all'", result.stderr)
+            self.assertFalse(self.output.exists())
+            self.input_task.write_bytes(input_before)
+            result = self.run_task_cli()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(self.input_task.read_bytes(), input_before)
+        finally:
+            self.input_task.write_bytes(input_before)
+
+
+if __name__ == "__main__":
+    unittest.main()
