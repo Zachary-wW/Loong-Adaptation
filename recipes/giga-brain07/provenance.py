@@ -1,4 +1,4 @@
-"""Inputs shared by the CPU sample planner and the official V2 binder."""
+"""Inputs shared by the CPU sample planner and the official binder."""
 from __future__ import annotations
 
 import hashlib
@@ -11,7 +11,13 @@ from task.preflight import fingerprint
 from task.schema import integer
 
 
+SAMPLE_PLAN_SCHEMA_VERSION = "2"
 MAX_BASE_RUNS = 2
+
+
+def output_path(path: Path) -> Path:
+    """Resolve the parent before creating directories, preserving a symlink at the leaf."""
+    return path.parent.resolve() / path.name
 
 
 @dataclass(frozen=True)
@@ -21,11 +27,11 @@ class Window:
     target_repetitions: int
 
     def __post_init__(self) -> None:
-        integer(self.steps, "V2 steps", 1)
-        integer(self.base_repetitions, "V2 base_repetitions", 1)
-        integer(self.target_repetitions, "V2 target_repetitions", 1)
+        integer(self.steps, "steps", 1)
+        integer(self.base_repetitions, "base_repetitions", 1)
+        integer(self.target_repetitions, "target_repetitions", 1)
         if self.base_repetitions > MAX_BASE_RUNS:
-            raise ValueError(f"V2 base_repetitions exceeds the recipe budget cap of {MAX_BASE_RUNS}")
+            raise ValueError(f"base_repetitions exceeds the recipe budget cap of {MAX_BASE_RUNS}")
 
 
 def strict_json(raw: bytes) -> Any:

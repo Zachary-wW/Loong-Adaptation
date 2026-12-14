@@ -109,7 +109,7 @@ python3 -m goal.workflow status --root "$judge_root" --run-id cpu-01
 python3 -m goal.workflow resume --root "$judge_root" --run-id cpu-01
 ```
 
-The CPU example above requires a verified `train` freeze marked `local_fixture` with zero GPUs. Use a v2 freeze for a passing run. Judge reports legacy v1 checks as `INCONCLUSIVE`. Keep the repository, freeze, private Judge root, and Clawo store outside the editable candidate directory.
+The CPU example above requires a verified `train` freeze marked `local_fixture` with zero GPUs. Workflow checks the Task schema and preparation tool digests before starting. Keep the repository, freeze, private Judge root, and Clawo store outside the editable candidate directory.
 
 The staged CLI accepts either the CPU `local_fixture` path above or a managed `official_target` Workflow that is backed by an explicit, externally provisioned TARGET bridge. A configuration label or isolation metadata does not authorize a formal result. The Task `target` command must publish protected evidence, Judge must replay it, and the operator must provide and qualify the Linux identities, filesystem boundaries, GPU allocation, and cleanup described below. This checkout contains a runnable adapter, but macOS and CPU fixtures do not establish that those production properties hold.
 

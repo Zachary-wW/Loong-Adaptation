@@ -160,7 +160,7 @@ CPU 夹具回执始终带 `evidence_kind: local_fixture` 和 `formal_acceptance:
 
 ## Workflow 与 Judge 命令
 
-零 GPU 夹具使用 `local_fixture`。正式训练需要 v2 `official_base` 冻结、独立身份和 [TARGET bridge 配置](goal/workflow/README.md#formal-target-workflow)。分用户部署使用 `transport: stdio`，Judge 和 launch 分别保管私有证据。启动、查询和恢复时使用同一个绝对路径 `RUN_ROOT` 和同一个 run ID。
+零 GPU 夹具使用 `local_fixture`。正式训练需要 `official_base` 冻结、独立身份和 [TARGET bridge 配置](goal/workflow/README.md#formal-target-workflow)。分用户部署使用 `transport: stdio`，Judge 和 launch 分别保管私有证据。启动、查询和恢复时使用同一个绝对路径 `RUN_ROOT` 和同一个 run ID。
 
 ```sh
 python3 -m goal.workflow start \

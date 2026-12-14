@@ -109,8 +109,9 @@ class FormulationTest(unittest.TestCase):
         template = yaml.safe_load(
             (self.inspection / "analysis.template.yaml").read_text())
         task = template["task"]
+        self.assertEqual(template["schema_version"], "1")
+        self.assertEqual(task["schema_version"], "2")
         task.update({
-            "schema_version": "2",
             "task_id": "synthetic-cpu",
             "model": model,
             "scope": "train",
@@ -288,6 +289,20 @@ class FormulationTest(unittest.TestCase):
                           "--output", self.root / "duplicate-output", expected=2)
         self.assertIn("duplicate task key", result.stderr)
         self.assertFalse((self.root / "duplicate-output").exists())
+
+    def test_task_schema_defaults_to_current_and_rejects_legacy(self):
+        self.inspect()
+        path = self.analysis()
+        value = yaml.safe_load(path.read_text())
+        value["task"]["schema_version"] = "1"
+        path.write_text(yaml.safe_dump(value))
+        result, output = self.formulate(path, expected=2)
+        self.assertIn("unsupported schema_version", result.stderr)
+        self.assertFalse(output.exists())
+        del value["task"]["schema_version"]
+        path.write_text(yaml.safe_dump(value))
+        self.formulate(path)
+        self.assertEqual(load_task(output / "task.yaml")["schema_version"], "2")
 
     def test_formulate_fails_closed_on_stale_source_and_schema_disagreement(self):
         _, inspection = self.inspect()

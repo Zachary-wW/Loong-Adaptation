@@ -13,7 +13,7 @@
 | 环境 | BASE 与 TARGET Python 可执行文件、版本、容器或 manifest |
 | 资产 | 权重、数据集、tokenizer、归一化统计和只读挂载位置 |
 | 训练语义 | seed、精度、微批、world size、梯度累积、optimizer、scheduler 和 step window |
-| 比较 | v2 指标定义、BASE/TARGET 次数、绝对差规则、容差和样本覆盖 |
+| 比较 | 指标定义、BASE/TARGET 次数、绝对差规则、容差和样本覆盖 |
 | 资源 | GPU 列表和数量、最小空闲显存、墙钟、GPU-hours、修复轮数和清理方式 |
 | 存储 | 新运行目录、受保护 freeze、Judge root、日志和 checkpoint 空间 |
 

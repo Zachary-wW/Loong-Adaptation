@@ -21,7 +21,7 @@ from goal.common import (
     sha256_file,
     string,
 )
-from task import TaskError
+from task import SCHEMA_VERSION as TASK_SCHEMA_VERSION, TaskError
 from task.preflight import fingerprint, observe_environment
 from task.schema import canonical
 
@@ -285,7 +285,7 @@ def _analysis_template(input_facts, assets, environments, entries, configs):
     return {
         "schema_version": "1",
         "task": {
-            "schema_version": "2",
+            "schema_version": TASK_SCHEMA_VERSION,
             "task_id": input_facts.get("task_id"),
             "model": input_facts.get("model"),
             "scope": scope,

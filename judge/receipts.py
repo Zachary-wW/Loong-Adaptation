@@ -88,8 +88,6 @@ def keys(run: Run, check: str, *, allowed: bool = False) -> set[str]:
         return set()
     if check in (FINAL, "integrity"):
         return set()
-    if check == "numerics" and run.contract["schema_version"] != "2":
-        return set()
     count = run.contract["comparison"]["target_repetitions"] if check == "numerics" else 1
     if allowed:
         count = min(count, MAX_TARGET_REPETITIONS)

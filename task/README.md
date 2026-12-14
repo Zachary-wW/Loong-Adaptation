@@ -11,12 +11,12 @@ Use [Workflow](../goal/workflow/README.md) for orchestration. Task owns prefligh
 The CLI requires Python 3.10 or newer and the dependencies in `requirements.txt`.
 Local task fixtures require `evidence_kind: local_fixture` and `--allow-fixture`.
 Their freeze and GOAL retain that label. A fixture result is not evidence of a real BASE run or formal acceptance.
-`official_target` evidence is produced only by `target` from an `official_base` v2 freeze with a positive GPU budget.
+`official_target` evidence is produced only by `target` from an `official_base` freeze with a positive GPU budget.
 The Task result itself has `formal_acceptance: false`; only the Judge can publish a formal receipt after reading the protected evidence.
 
 ## Contract fields
 
-`task/schema.py` defines string versions `"1"` and `"2"`. Unknown fields and duplicate YAML keys are rejected.
+New tasks require `schema_version: "2"`. Goal and recipe commands supply it automatically. Other record types have independent schemas. Unknown fields and duplicate YAML keys are rejected.
 `training` normalizes to `train`. The frozen stages are `adaptation` and `precision`.
 The unique required checks are `functional`, `data`, `numerics`, `integrity`, and `final_contract`.
 The current CLI supports `train` and `training`. Other scopes are not exposed by this CLI.
@@ -27,12 +27,12 @@ The current CLI supports `train` and `training`. Other scopes are not exposed by
 | `base_paths` | Nonempty source-directory bindings. Each binding has `path`, `version`, and optional expected `sha256`. |
 | `transplant_path`, `landing_dir`, `write_paths` | Existing TARGET root, relative landing path, and relative authorized writes. |
 | `base_env`, `target_env` | Python executable, exact `python_version`, environment `version`, and versioned `manifest` binding. |
-| `assets` | In v1, required dataset, checkpoint, tokenizer, and config bindings, plus an optional probe. In v2, task-declared bindings. |
+| `assets` | Task-declared bindings for inputs such as checkpoints, datasets and probes. |
 | `base_launch` | Source-contained Python entrypoint and cwd, argument array, environment whitelist, timeout, and extra artifact paths. |
 | `target_launch` | `pending_candidate`, framework, entrypoint constraint, and `bind_before: formal_acceptance`. |
-| `training` | Seed, precision, per-rank micro-batch, world size, gradient accumulation, optimizer and scheduler names and configs, step window, and sample order. V1 also requires capture points. |
-| `metrics` | V2 only. Each metric name maps to `required` and `semantics`. |
-| `comparison` | V1 uses deterministic FP32 bits with at least two BASE runs, or non-deterministic tolerance with at least three BASE runs and a versioned calibration binding. V2 requires explicit counts and an absolute difference rule. |
+| `training` | Seed, precision, per-rank micro-batch, world size, gradient accumulation, optimizer and scheduler names and configs, step window, and sample order. |
+| `metrics` | Each metric name maps to `required` and `semantics`. |
+| `comparison` | Explicit BASE and TARGET counts and an absolute difference rule for a required metric. |
 | `budget` | GPU allocation, maximum BASE runs, allocated GPU-hours, wall seconds, and repair rounds. GPU tasks also require a positive integer `min_free_memory_mib` per selected device. |
 
 Relative input paths resolve against the input task file's directory. Landing and write paths resolve against TARGET.
@@ -53,7 +53,7 @@ The manifest must describe the owner-controlled immutable environment or contain
 Preflight does not independently hash an entire Python installation or establish container immutability.
 Preserving the lexical executable path keeps a virtual environment's `sys.prefix` intact.
 
-`base_launch.args` supports only these placeholders: `{output_dir}`, `{seed}`, `{start_step}`, `{steps}`, and asset names such as `{config}`. V2 rejects asset names that collide with built-in placeholders. A v2 `probe`, if declared, uses the same binding format as any other asset.
+`base_launch.args` supports only these placeholders: `{output_dir}`, `{seed}`, `{start_step}`, `{steps}`, and asset names such as `{config}`. Task rejects asset names that collide with built-in placeholders. A `probe`, if declared, uses the same binding format as any other asset.
 The arguments must bind `{output_dir}`. There is no shell expansion or command override.
 `env` permits `PATH`, `PYTHONPATH`, `CUDA_VISIBLE_DEVICES`, `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `TOKENIZERS_PARALLELISM`, `NCCL_DEBUG`, and `CUBLAS_WORKSPACE_CONFIG`.
 The runner does not inherit the caller's environment. `PYTHONPATH` entries must be absolute source-contained paths.
@@ -69,22 +69,9 @@ Declaring a file does not establish its provenance. The task owner must review t
 `metrics.jsonl` has one record per global optimizer step and rank. No missing or duplicate pairs are allowed.
 The step window is `[start_step, start_step + steps)`.
 
-### Version 1 metrics
+### Metrics and comparison
 
-All metrics and gradient-channel scalars must be finite FP32 values.
-The metric keys are exactly `step`, `rank`, `loss`, `grad_norm`, `lr`, and `gradients`.
-For example, a task with the `post_sync_pre_clip` gradient channel emits:
-
-```json
-{"step":0,"rank":0,"loss":1.0,"grad_norm":0.5,"lr":0.001,"gradients":{"post_sync_pre_clip":0.25}}
-```
-
-The `gradient_capture` list names the required channels and capture positions. `lr_capture` names the LR sampling position.
-The owner must define each scalar's meaning in the native config or probe. This runner checks completeness, not gradient equivalence against TARGET.
-
-### Version 2 metrics and comparison
-
-V2 replaces `training.gradient_capture` and `training.lr_capture` with top-level metric declarations. The following is a contract fragment:
+Declare metrics and the comparison rule at the top level of the task.
 
 ```yaml
 schema_version: "2"
@@ -105,7 +92,7 @@ Each record contains exactly `step`, `rank`, and `metrics`. For example:
 
 Declare at least one required metric. Each record must contain every required metric. Optional metrics may be absent. Unknown metric names, duplicate JSON keys, booleans, nonnumeric values, and values outside the finite float range are rejected.
 
-Both repetition counts are independent positive integers. The rule names a required metric and declares a finite, nonnegative tolerance. `inclusive: true` specifies `<= atol` for absolute difference. `false` specifies `< atol`. The Task freezes the rule for Judge to consume in BASE versus TARGET comparison. V2 Prepare validates each BASE run and does not compare BASE runs to each other.
+Both repetition counts are independent positive integers. The rule names a required metric and declares a finite, nonnegative tolerance. `inclusive: true` specifies `<= atol` for absolute difference. `false` specifies `< atol`. The Task freezes the rule for Judge to consume in BASE versus TARGET comparison. Prepare validates each BASE run and does not compare BASE runs to each other.
 
 ### Shared artifacts
 
@@ -127,7 +114,6 @@ Task also calls this guard for TARGET with the bound device mapping and frozen m
 A failed or timed-out process does not publish a freeze. Timeout kills and waits for the process group.
 A process that leaves descendants running is also rejected and its process group is killed.
 There are no automatic BASE retries. The declared repetitions are the exact successful-run plan.
-For v1, deterministic repetitions must match FP32 bit representations. The expanded v1 contract sets `comparison.target_repetitions` to one for deterministic tasks and to the BASE repetition count for non-deterministic tasks. Prepare freezes non-deterministic rules for the later Judge.
 
 ## Freeze record
 
@@ -142,7 +128,7 @@ An interrupted lock blocks retries until the task owner inspects the owner/stagi
 This prevents a recovery command from silently rerunning BASE after an ambiguous interruption.
 
 `staged-inputs.json` records the expanded stages, checks, and TARGET constraint.
-Verify requires the same schema version in `task.yaml`, `freeze.json`, `staged-inputs.json`, and `baseline/summary.json`. It also requires an exact preparation tool digest match. Verify an older freeze with the exact tool revision that produced it. Do not rewrite historical freezes.
+Verify requires the same schema version in `task.yaml`, `freeze.json`, `staged-inputs.json`, and `baseline/summary.json`. It also requires an exact preparation tool digest match. Verify older freezes with the exact tool revision that produced them. Regenerate tasks from reviewed inputs for new runs. Changing only the version field cannot supply the missing metrics or comparison semantics. Do not rewrite historical freezes.
 Judge writes receipts under `<judge_root>/runs/<run_id>/receipts/`. See the [Judge reference](../judge/README.md) and [Workflow reference](../goal/workflow/README.md).
 There is no placeholder `workflow.json` that could be mistaken for an executable Workflow.
 `GOAL.md` is generated from the expanded contract, not separately maintained rules.
@@ -208,10 +194,10 @@ This command establishes the protected TARGET evidence path. The checked-in test
 
 ## CPU fixtures
 
-From the repository root, run the v2 round trips and rejection tests:
+From the repository root, run the metric round trips and rejection tests:
 
 ```sh
-python3 -B -m unittest discover -s tests/task -t . -p 'test_task_contract_v2.py' -v
+python3 -B -m unittest discover -s tests/task -t . -p 'test_metric_contract.py' -v
 ```
 
 The tests create independent local inputs and run `scripts/run.sh preflight --task TASK --output NEW_RUN --allow-fixture`, then `scripts/run.sh prepare` with the same arguments, then `scripts/run.sh verify --frozen NEW_RUN`. The collectors run as real CPU subprocesses. The results establish fixture behavior only, not GPU behavior, TARGET equivalence, or formal acceptance.

@@ -2,7 +2,7 @@
 """Collect the rank-0 sample window from GigaBrain 0.7's native loader on CPU.
 
 This command builds the native ``GigaBrain07Trainer`` loader, transforms, and
-collator, then consumes one V1 batch or the explicit V2 window. It does not
+collator, then consumes the approved optimizer step window. It does not
 load or construct a model, call ``prepare``, launch training, or use a
 distributed runner.
 """
@@ -41,13 +41,6 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 class SamplePlanError(RuntimeError):
     """The native sample plan cannot be asserted safely."""
-
-
-@dataclass(frozen=True)
-class NativeRoots:
-    train: Path | None
-    datasets: Path | None
-    brain: Path | None
 
 
 @dataclass(frozen=True)
@@ -161,7 +154,7 @@ def validate_config(
     config: Any,
     environ: Mapping[str, str] | None = None,
     *,
-    steps: int | None = None,
+    steps: int = 1,
 ) -> ValidatedConfig:
     """Fail closed unless this config describes the supported CPU sample window."""
     environ = os.environ if environ is None else environ
@@ -180,22 +173,16 @@ def validate_config(
     gpu_ids = launch.get("gpu_ids")
     if not isinstance(gpu_ids, (list, tuple)) or len(gpu_ids) != 1:
         raise SamplePlanError("config.launch.gpu_ids must describe exactly one rank")
-    gpu_id = _exact_int(gpu_ids[0], "config.launch.gpu_ids[0]")
-    if gpu_id < 0:
-        raise SamplePlanError("config.launch.gpu_ids[0] must be non-negative")
-    if steps is not None:
-        _zero(gpu_id, "config.launch.gpu_ids[0]")
+    _zero(gpu_ids[0], "config.launch.gpu_ids[0]")
     _one(launch.get("num_machines", 1), "config.launch.num_machines")
     if "world_size" in launch:
         _one(launch["world_size"], "config.launch.world_size")
 
     train_raw = _mapping(top.get("train"), "config.train")
-    if steps is None:
-        _one(train_raw.get("max_steps"), "config.train.max_steps")
-    elif _exact_int(steps, "V2 steps") <= 0 or _exact_int(
+    if _exact_int(steps, "steps") <= 0 or _exact_int(
         train_raw.get("max_steps"), "config.train.max_steps"
     ) != steps:
-        raise SamplePlanError("config.train.max_steps must equal the positive V2 window length")
+        raise SamplePlanError("config.train.max_steps must equal the positive window length")
     _zero(train_raw.get("max_epochs", 0), "config.train.max_epochs")
     _one(
         train_raw.get("gradient_accumulation_steps", 1),
@@ -226,7 +213,7 @@ def validate_config(
     train.update(
         {
             "max_epochs": 0,
-            "max_steps": 1 if steps is None else steps,
+            "max_steps": steps,
             "gradient_accumulation_steps": 1,
             "data_parallel_size": 1,
             "mixed_precision": "no",
@@ -273,63 +260,6 @@ def validate_config(
     _mapping(models_raw, "config.models")
 
     return ValidatedConfig(train=train, data=data_raw, models=models_raw)
-
-
-def _resolve_root(
-    explicit: Path | None,
-    environ: Mapping[str, str],
-    env_names: tuple[str, ...],
-    label: str,
-) -> Path | None:
-    value: str | Path | None = explicit
-    if value is None:
-        value = next((environ[name] for name in env_names if environ.get(name)), None)
-    if value is None:
-        return None
-    path = Path(value).expanduser().resolve()
-    if not path.is_dir():
-        raise SamplePlanError(f"{label} is not a directory: {path}")
-    return path
-
-
-def resolve_native_roots(
-    *,
-    giga_train_root: Path | None = None,
-    giga_datasets_root: Path | None = None,
-    giga_brain_root: Path | None = None,
-    environ: Mapping[str, str] | None = None,
-) -> NativeRoots:
-    environ = os.environ if environ is None else environ
-    return NativeRoots(
-        train=_resolve_root(
-            giga_train_root, environ, ("GIGA_TRAIN_ROOT",), "--giga-train-root"
-        ),
-        datasets=_resolve_root(
-            giga_datasets_root,
-            environ,
-            ("GIGA_DATASETS_ROOT",),
-            "--giga-datasets-root",
-        ),
-        brain=_resolve_root(
-            giga_brain_root,
-            environ,
-            ("GIGA_BRAIN_ROOT", "GIGA_BRAIN_0_ROOT"),
-            "--giga-brain-root",
-        ),
-    )
-
-
-def _bootstrap_paths(roots: NativeRoots) -> None:
-    paths = [
-        roots.brain,
-        roots.train,
-        roots.datasets,
-        _REPO_ROOT,
-    ]
-    for path in reversed([item for item in paths if item is not None]):
-        text = os.fspath(path)
-        if text not in sys.path:
-            sys.path.insert(0, text)
 
 
 def _model_config(models: Any) -> Any:
@@ -400,30 +330,19 @@ def capture_sample_id(batch: Any) -> str:
     return identities[0]
 
 
-def collect_sample_id(
-    config_path: Path,
-    roots: NativeRoots,
-) -> str:
-    return collect_sample_ids(config_path, roots)[0]
-
-
 def collect_sample_ids(
-    config_path: Path, roots: NativeRoots, *, steps: int | None = None,
-    scratch: Path | None = None,
-    bound_roots: tuple[Path, ...] = (),
+    config_path: Path, *, steps: int, scratch: Path, bound_roots: tuple[Path, ...],
 ) -> list[str]:
     """Build the native loader and consume the first N delivered CPU batches."""
-    _bootstrap_paths(roots)
     try:
         from giga_train import load_config
     except ImportError as exc:
         raise SamplePlanError(
-            "cannot import giga_train; pass --giga-train-root or GIGA_TRAIN_ROOT"
+            "cannot import giga_train; check owner base_paths"
         ) from exc
 
-    if bound_roots:
-        _require_bound_module("giga_train", bound_roots)
-        _require_bound_module(load_config.__module__, bound_roots)
+    _require_bound_module("giga_train", bound_roots)
+    _require_bound_module(load_config.__module__, bound_roots)
     config = load_config(str(config_path))
     validated = validate_config(config, steps=steps)
     try:
@@ -431,11 +350,10 @@ def collect_sample_ids(
     except ImportError as exc:
         raise SamplePlanError(
             "cannot import gigabrain07.GigaBrain07Trainer; "
-            "pass --giga-brain-root or GIGA_BRAIN_ROOT"
+            "check owner base_paths"
         ) from exc
-    if bound_roots:
-        _require_bound_module("gigabrain07", bound_roots)
-        _require_bound_module(GigaBrain07Trainer.__module__, bound_roots)
+    _require_bound_module("gigabrain07", bound_roots)
+    _require_bound_module(GigaBrain07Trainer.__module__, bound_roots)
 
     with tempfile.TemporaryDirectory(prefix="giga07-sample-plan-", dir=scratch) as project_dir:
         train_kwargs = dict(validated.train)
@@ -471,13 +389,11 @@ def collect_sample_ids(
         iterator = iter(loader)
         identities = []
         try:
-            for step in range(1 if steps is None else steps):
+            for step in range(steps):
                 try:
                     batch = next(iterator)
                 except StopIteration as exc:
-                    if steps is None:
-                        raise SamplePlanError("native DataLoader yielded no first batch") from exc
-                    raise SamplePlanError(f"native DataLoader ended before V2 step {step}") from exc
+                    raise SamplePlanError(f"native DataLoader ended before step {step}") from exc
                 assert_batch_cpu(batch)
                 identities.append(capture_sample_id(batch))
         finally:
@@ -498,18 +414,11 @@ def collect_sample_ids(
 def _require_bound_module(name: str, roots: tuple[Path, ...]) -> None:
     source = getattr(sys.modules.get(name), "__file__", None)
     if source is None or not any(Path(source).resolve().is_relative_to(root) for root in roots):
-        raise SamplePlanError(f"native module {name} was not imported from a V2 source binding: {source}")
-
-
-def write_sample_plan(path: Path, sample_id: str) -> Path:
-    """Write ``{"0": [sample_id]}`` once, never replacing an existing path."""
-    if not isinstance(sample_id, str) or not sample_id:
-        raise SamplePlanError("rank-0 sample identity must be a non-empty string")
-    return _write_plan(path, {"0": [sample_id]})
+        raise SamplePlanError(f"native module {name} was not imported from a source binding: {source}")
 
 
 def _write_plan(path: Path, payload: dict[str, Any]) -> Path:
-    output = path.expanduser().resolve()
+    output = path.expanduser().absolute()
     if output.exists() or output.is_symlink():
         raise FileExistsError(f"sample-plan output already exists: {output}")
     if output.parent.exists() and not output.parent.is_dir():
@@ -534,24 +443,25 @@ def _write_plan(path: Path, payload: dict[str, Any]) -> Path:
     return output
 
 
-def collect_v2_plan(config: Path, output: Path, task: Path, steps: int) -> Path:
+def collect_sample_plan(config: Path, output: Path, task: Path, steps: int) -> Path:
     for path in (_REPO_ROOT, Path(__file__).resolve().parent):
         if str(path) not in sys.path:
             sys.path.insert(0, str(path))
-    from recipe_v2 import provenance
-    from stage_binding import load_task_input, read_v2_config, v2_inputs
+    from provenance import SAMPLE_PLAN_SCHEMA_VERSION, output_path, provenance
+    from stage_binding import load_task_input, read_approved_config, plan_inputs_for
     from task.preflight import overlaps
     from task.schema import integer
 
-    integer(steps, "V2 steps", 1)
+    integer(steps, "steps", 1)
+    output = output_path(output)
     sources = load_task_input(task)
-    inputs = v2_inputs(sources)
+    inputs = plan_inputs_for(sources)
     protected = [config, task, _REPO_ROOT, sources.recipe_root, sources.transplant_path,
                  sources.base_env.parent.parent, sources.target_env.parent.parent,
                  sources.checkpoint, *inputs.values()]
-    if any(overlaps(output.resolve(), path.resolve()) for path in protected):
-        raise SamplePlanError(f"V2 sample plan output overlaps an immutable input: {output}")
-    raw, _ = read_v2_config(config, sources, steps)
+    if any(overlaps(output, path.resolve()) for path in protected):
+        raise SamplePlanError(f"sample plan output overlaps an immutable input: {output}")
+    raw, _ = read_approved_config(config, sources, steps)
     before = provenance(config, raw, inputs)
     native_roots = tuple(path.resolve() for path in (inputs["shims"], *sources.base_paths))
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -572,7 +482,7 @@ def collect_v2_plan(config: Path, output: Path, task: Path, steps: int) -> Path:
             os.environ.update(runtime_env)
             try:
                 samples = collect_sample_ids(
-                    config, NativeRoots(None, None, None), steps=steps,
+                    config, steps=steps,
                     scratch=root, bound_roots=native_roots,
                 )
             finally:
@@ -585,9 +495,9 @@ def collect_v2_plan(config: Path, output: Path, task: Path, steps: int) -> Path:
         sys.path[:] = saved_path
         sys.dont_write_bytecode = saved_bytecode
     if before != provenance(config, config.read_bytes(), inputs):
-        raise SamplePlanError("V2 approved config or native inputs changed during CPU collection")
+        raise SamplePlanError("approved config or native inputs changed during CPU collection")
     return _write_plan(output, {
-        "schema_version": "2", "start_step": 0, "steps": steps,
+        "schema_version": SAMPLE_PLAN_SCHEMA_VERSION, "start_step": 0, "steps": steps,
         "sample_ids_by_rank": {"0": samples}, "provenance": before,
     })
 
@@ -596,16 +506,9 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--schema-version", choices=("1", "2"), default="1")
-    parser.add_argument("--task", type=Path, help="strict ten-key owner input for V2 provenance")
-    parser.add_argument("--steps", type=int, help="number of CPU batches starting at zero (V2 only)")
-    parser.add_argument("--giga-train-root", type=Path)
-    parser.add_argument("--giga-datasets-root", type=Path)
-    parser.add_argument(
-        "--giga-brain-root",
-        type=Path,
-        help="directory containing gigabrain07.py and giga_brain_0/",
-    )
+    parser.add_argument("--schema-version", choices=("2",), help=argparse.SUPPRESS)
+    parser.add_argument("--task", type=Path, required=True, help="ten-key owner input")
+    parser.add_argument("--steps", type=int, required=True, help="number of CPU batches starting at zero")
     return parser
 
 
@@ -615,25 +518,10 @@ def main(argv: list[str] | None = None) -> int:
         config_path = args.config.expanduser().resolve()
         if not config_path.is_file():
             raise SamplePlanError(f"--config is not a file: {config_path}")
-        output = args.output.expanduser().resolve()
+        output = args.output.expanduser()
         if output.exists() or output.is_symlink():
             raise FileExistsError(f"sample-plan output already exists: {output}")
-        if args.schema_version == "2":
-            if args.task is None or args.steps is None or any((
-                args.giga_train_root, args.giga_datasets_root, args.giga_brain_root,
-            )):
-                raise SamplePlanError("V2 requires --task and --steps and uses only the owner source roots")
-            written = collect_v2_plan(config_path, output, args.task, args.steps)
-        else:
-            if args.task is not None or args.steps is not None:
-                raise SamplePlanError("--task and --steps require --schema-version 2")
-            roots = resolve_native_roots(
-                giga_train_root=args.giga_train_root,
-                giga_datasets_root=args.giga_datasets_root,
-                giga_brain_root=args.giga_brain_root,
-            )
-            sample_id = collect_sample_id(config_path, roots)
-            written = write_sample_plan(output, sample_id)
+        written = collect_sample_plan(config_path, output, args.task, args.steps)
         print(
             json.dumps(
                 {"marker": "SAMPLE_PLAN_WRITTEN", "path": os.fspath(written)},

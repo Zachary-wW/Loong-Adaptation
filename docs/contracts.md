@@ -40,9 +40,11 @@ Agent 可修改授权路径下的 TARGET、WORK_LOG 和 Debug 产物。正式检
 | 精度 | Functional、Data、Numerics、Integrity |
 | 运行级验收 | Final Contract 复核同一候选的全部检查回执 |
 
-Prepare 校验路径、入口、环境、资产、授权写入范围、资源预算和训练设置，执行契约指定次数的 BASE 并冻结 `required_checks`。正式 TARGET 需要 v2 `official_base` 冻结。更改规则或输入时创建新 freeze，保留历史运行。
+Prepare 校验路径、入口、环境、资产、授权写入范围、资源预算和训练设置，执行契约指定次数的 BASE 并冻结 `required_checks`。正式 TARGET 需要 `official_base` 冻结。更改规则或输入时创建新 freeze，保留历史运行。
 
-GigaBrain 的旧 V3.1 输入使用 `scope: all`。只有配方绑定程序负责转换它，生成的契约使用 `train`。新任务按 [V2 BASE 指南](../recipes/giga-brain07/BASE-v2.md)显式指定步数和重复次数。
+新建任务固定使用 `task.schema_version: "2"`。分析文件、作业请求、Judge 回执等记录各自维护格式版本。旧冻结文件保留原始内容和工具摘要，使用生成时的源码校验。已有完整归档可按[交付回放说明](../scripts/delivery/README.md)离线核对。
+
+GigaBrain 的所有者输入使用 `scope: all`。配方只生成 `train` 任务，按 [BASE 指南](../recipes/giga-brain07/BASE.md)显式指定步数和重复次数。
 
 Task 原子发布 `freeze.json`、任务契约、BASE 产物清单和生成的 `GOAL.md`。`start` 通过 `RunBinding` 绑定实际 Judge 和 Workflow，不改已发布的 freeze。可信文件、候选工作树、作业产物和 Debug 目录按执行身份隔离。
 

@@ -213,7 +213,7 @@ os.execvpe(argv[0], argv, environment)
 
 
 class TargetFixture(CliFixture):
-    """CliFixture configured for an official_base v2 freeze with one GPU."""
+    """CliFixture configured for an official_base freeze with two simulated GPUs."""
 
     def setUp(self):
         super().setUp()
@@ -236,8 +236,6 @@ class TargetFixture(CliFixture):
         self.task["base_launch"]["args"][3] = "{recipe}"
         self.task["base_launch"]["env"] = {"CUDA_VISIBLE_DEVICES": "0,1"}
         self.task["base_launch"]["timeout_seconds"] = 2
-        for key in ("gradient_capture", "lr_capture"):
-            self.task["training"].pop(key)
         self.task["training"].update(world_size=2,
                                      sample_ids_by_rank={"0": ["a", "b"], "1": ["c", "d"]})
         self.task["comparison"] = {

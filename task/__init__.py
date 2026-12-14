@@ -1,6 +1,6 @@
 """Trusted task preparation, not a training framework or a Judge."""
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 
 class TaskError(Exception):

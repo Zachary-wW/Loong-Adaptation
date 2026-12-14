@@ -1,14 +1,8 @@
 #!/usr/bin/env python3
 """Generate an owner-bound GigaBrain 0.7 train task.
 
-``--task`` reads the strict ten-key V3.1 owner input while preserving that file
-and its ``scope: all`` intent; the generated contract is the narrower
-``scope: train`` task.  Without ``--task``, the legacy artifact-root CLI remains
-available.  The command does not execute training.  A caller-supplied sample
-plan is mandatory: staging must never invent an expected dataset sample identity.
-The legacy defaults are portable: ``MODELADAPTER_ARTIFACTS`` and
-``MODELADAPTER_DOCKER_ROOT`` override the repository-relative ``artifacts`` and
-``workspace`` roots, and the explicit CLI flags still take precedence.
+Bind the approved configuration and sample plan against the ten-key owner
+input. The command preserves the source files and does not execute training.
 """
 
 from __future__ import annotations
@@ -33,36 +27,20 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from task import TaskError
+from task import SCHEMA_VERSION, TaskError
 from task.preflight import cuda_include_path, cuda_ptxas_path, fingerprint, overlaps
 from task.schema import validate
-from recipe_v2 import MAX_BASE_RUNS, Window, provenance, strict_json
+from provenance import (MAX_BASE_RUNS, SAMPLE_PLAN_SCHEMA_VERSION, Window, output_path,
+                        provenance, strict_json)
 
 
 TEMPLATE_PATH = Path(__file__).with_name("task.template.yaml")
 FSDP2_LAUNCHER = Path(__file__).with_name("launch_fsdp2.py")
 CUDA_INCLUDE = Path("/usr/local/cuda/include")
-ARTIFACTS = Path(os.environ.get("MODELADAPTER_ARTIFACTS", "artifacts"))
-DOCKER_ROOT = Path(os.environ.get("MODELADAPTER_DOCKER_ROOT", "workspace"))
-MODEL_ROOT = ARTIFACTS / "giga-brain-0"
-TRAIN_ROOT = ARTIFACTS / "giga-train"
-DATASETS_ROOT = ARTIFACTS / "giga-datasets"
-MODELS_ROOT = ARTIFACTS / "giga-models"
-SHIMS_ROOT = ARTIFACTS / "envs" / "gb0_shims"
-BASE_PYTHON = DOCKER_ROOT / "envs" / "base" / "bin" / "python"
-TARGET_PYTHON = DOCKER_ROOT / "envs" / "target" / "bin" / "python"
-DATASET = ARTIFACTS / "data/agibot-world/AgiBotWorldLerobot_v30/agibotworld/task_327"
-NORM_STATS = ARTIFACTS / "data/agibot-world/AgiBotWorldLerobot/agibot_a2d_norm_stats.json"
-CHECKPOINT = ARTIFACTS / "ckpt/open-gigaai/GigaBrain-0.7-3.5B-Base"
-TOKENIZER = ARTIFACTS / "ckpt/paligemma-3b-pt-224"
-FAST_TOKENIZER = ARTIFACTS / "ckpt/physical-intelligence/fast"
-CONFIG = DOCKER_ROOT / "configs/native_a2d_one_step/config.json"
 # The repository probe is the safe default.  A caller may still provide an
 # owner-controlled probe explicitly (the tests use a temporary one).
 PROBE = Path(__file__).resolve().with_name("native_giga07.py")
-OFFICIAL_ENTRYPOINT = MODEL_ROOT / "scripts/train.py"
-TARGET_ROOT = DOCKER_ROOT / "target"
-V31_KEYS = frozenset({
+OWNER_KEYS = frozenset({
     "model",
     "base_paths",
     "transplant_path",
@@ -79,7 +57,7 @@ RECIPE_BASE_NAMES = ("giga-brain-0", "giga-train", "giga-datasets", "giga-models
 
 @dataclass(frozen=True)
 class TaskSources:
-    """Owner-supplied V3.1 paths retained lexically in the train contract."""
+    """Owner-supplied paths retained lexically in the train contract."""
 
     base_paths: tuple[Path, ...]
     transplant_path: Path
@@ -103,13 +81,13 @@ def _unique_mapping(
     for key_node, value_node in node.value:
         key = loader.construct_object(key_node, deep=deep)
         if not isinstance(key, str):
-            raise ValueError("V3.1 mapping keys must be strings")
+            raise ValueError("owner mapping keys must be strings")
         try:
             duplicate = key in result
         except TypeError as exc:
-            raise ValueError("V3.1 mapping key is not hashable") from exc
+            raise ValueError("owner mapping key is not hashable") from exc
         if duplicate:
-            raise ValueError(f"duplicate V3.1 key: {key}")
+            raise ValueError(f"duplicate owner key: {key}")
         result[key] = loader.construct_object(value_node, deep=deep)
     return result
 
@@ -150,112 +128,84 @@ def _python_version(executable: Path) -> str:
     return value
 
 
-def _ensure_venv(docker_root: Path, role: str) -> Path:
-    """Create the stage venv lazily, preserving an existing owner binding."""
-    venv = docker_root / "envs" / role
-    executable = venv / "bin" / "python"
-    if not executable.exists():
-        venv.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [sys.executable, "-m", "venv", "--system-site-packages", str(venv)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    if not executable.exists():
-        raise FileNotFoundError(executable)
-    return executable
-
-
-def _inside_source_root(path: Path, roots: list[Path]) -> bool:
-    resolved = path.resolve()
-    return any(resolved == root.resolve() or root.resolve() in resolved.parents for root in roots)
-
-
-def _overlaps(left: Path, right: Path) -> bool:
-    left = left.resolve(strict=False)
-    right = right.resolve(strict=False)
-    return left == right or left in right.parents or right in left.parents
-
-
 def _lexical_absolute(value: Any, name: str) -> Path:
     if not isinstance(value, str) or not value.strip() or "\x00" in value:
-        raise ValueError(f"V3.1 {name} must be a non-empty path string")
+        raise ValueError(f"owner {name} must be a non-empty path string")
     path = Path(value)
     if not path.is_absolute() or str(path) != value:
-        raise ValueError(f"V3.1 {name} must be an absolute normalized path: {value}")
+        raise ValueError(f"owner {name} must be an absolute normalized path: {value}")
     return path
 
 
 def _lexical_relative(value: Any, name: str) -> str:
     if not isinstance(value, str) or not value.strip() or "\x00" in value:
-        raise ValueError(f"V3.1 {name} must be a non-empty relative path")
+        raise ValueError(f"owner {name} must be a non-empty relative path")
     path = Path(value)
     if path.is_absolute() or ".." in path.parts or not path.parts or str(path) != value:
-        raise ValueError(f"V3.1 {name} must be a normalized relative path: {value}")
+        raise ValueError(f"owner {name} must be a normalized relative path: {value}")
     return value
 
 
 def _existing_directory(path: Path, name: str) -> Path:
     if not path.is_dir():
-        raise ValueError(f"V3.1 {name} is not an existing directory: {path}")
+        raise ValueError(f"owner {name} is not an existing directory: {path}")
     return path
 
 
 def _existing_executable(path: Path, name: str) -> Path:
     # Do not resolve the venv executable: its lexical path determines sys.prefix.
     if not path.is_file() or not os.access(path, os.X_OK):
-        raise ValueError(f"V3.1 {name} is not an executable file: {path}")
+        raise ValueError(f"owner {name} is not an executable file: {path}")
     return path
 
 
 def load_task_input(path: Path) -> TaskSources:
-    """Strictly parse the ten-key V3.1 input without changing that file."""
+    """Strictly parse the ten-key owner input without changing that file."""
     source = Path(path)
     if not source.is_file():
-        raise ValueError(f"V3.1 task input is not a file: {source}")
+        raise ValueError(f"owner input is not a file: {source}")
     try:
         value = yaml.load(source.read_text(), Loader=_UniqueSafeLoader)
     except (OSError, ValueError, yaml.YAMLError) as exc:
-        raise ValueError(f"invalid V3.1 task input {source}: {exc}") from exc
+        raise ValueError(f"invalid owner input {source}: {exc}") from exc
     if not isinstance(value, dict):
-        raise ValueError("V3.1 task input must be a mapping")
+        raise ValueError("owner input must be a mapping")
     keys = set(value)
-    missing = V31_KEYS - keys
-    extra = keys - V31_KEYS
+    missing = OWNER_KEYS - keys
+    extra = keys - OWNER_KEYS
     if missing or extra:
         parts = []
         if missing:
             parts.append(f"missing: {', '.join(sorted(missing))}")
         if extra:
             parts.append(f"unknown: {', '.join(sorted(extra))}")
-        raise ValueError(f"V3.1 task input must have exactly ten keys ({'; '.join(parts)})")
+        raise ValueError(f"owner input must have exactly ten keys ({'; '.join(parts)})")
     if value["model"] != "giga-brain0.7":
-        raise ValueError(f"unsupported V3.1 model: {value['model']!r}")
+        raise ValueError(f"unsupported owner model: {value['model']!r}")
     if value["scope"] != "all":
-        raise ValueError(f"V3.1 input scope must remain 'all', got {value['scope']!r}")
+        raise ValueError(f"owner input scope must remain 'all', got {value['scope']!r}")
 
     raw_paths = value["base_paths"]
     if not isinstance(raw_paths, list) or not raw_paths:
-        raise ValueError("V3.1 base_paths must be a non-empty list")
+        raise ValueError("owner base_paths must be a non-empty list")
     base_paths = tuple(_lexical_absolute(item, f"base_paths[{index}]")
                        for index, item in enumerate(raw_paths))
     if len(set(base_paths)) != len(base_paths):
-        raise ValueError("V3.1 base_paths must be unique")
+        raise ValueError("owner base_paths must be unique")
     by_name: dict[str, Path] = {}
     for item in base_paths:
         if item.name in by_name:
-            raise ValueError(f"V3.1 base_paths duplicate directory name: {item.name}")
+            raise ValueError(f"owner base_paths duplicate directory name: {item.name}")
         by_name[item.name] = item
         _existing_directory(item, f"base_paths[{item.name}]")
     if set(by_name) != set(RECIPE_BASE_NAMES):
         raise ValueError(
-            "V3.1 base_paths must contain exactly "
+            "owner base_paths must contain exactly "
             + ", ".join(RECIPE_BASE_NAMES)
         )
     recipe_roots = {item.parent for item in by_name.values()}
     if len(recipe_roots) != 1:
-        raise ValueError("V3.1 GigaBrain base_paths must share one artifacts root")
+        raise ValueError("owner GigaBrain base_paths must share one artifacts root")
 
     transplant = _existing_directory(
         _lexical_absolute(value["transplant_path"], "transplant_path"),
@@ -404,7 +354,7 @@ def _stage_native_assets(
 
 def _stage_probe_package(
     probe: Path, docker_root: Path, config: dict[str, Any], *,
-    v2_evidence: dict[str, bytes] | None = None,
+    evidence: dict[str, bytes],
 ) -> tuple[Path, Path, Path]:
     """Copy inputs into a fresh, content-addressed immutable Docker stage.
 
@@ -420,9 +370,10 @@ def _stage_probe_package(
         if not source.is_file():
             raise FileNotFoundError(f"probe package file: {source}")
     config_bytes = json.dumps(config, sort_keys=True, indent=2).encode() + b"\n"
-    config_name = "native_a2d_one_step.json" if v2_evidence is None else "native_a2d_v2.json"
+    config_name = "native_a2d.json"
     files = {"native_giga07.py": probe.read_bytes(), config_name: config_bytes,
-             FSDP2_LAUNCHER.name: FSDP2_LAUNCHER.read_bytes(), **(v2_evidence or {})}
+             "provenance.py": Path(__file__).with_name("provenance.py").read_bytes(),
+             FSDP2_LAUNCHER.name: FSDP2_LAUNCHER.read_bytes(), **evidence}
     for name in package_files:
         files[f"task/{name}"] = (source_package / name).read_bytes()
     digest = hashlib.sha256()
@@ -445,11 +396,11 @@ def _validate_config(
     tokenizer: Path,
     fast_tokenizer: Path,
     norm_stats: Path,
-    steps: int = 1,
-    v2_bytes: bytes | None = None,
+    steps: int,
+    raw: bytes,
 ) -> dict[str, Any]:
     try:
-        value = json.loads(path.read_text()) if v2_bytes is None else strict_json(v2_bytes)
+        value = strict_json(raw)
     except (OSError, ValueError) as exc:
         raise ValueError(f"invalid A2D config JSON: {path}: {exc}") from exc
     if not isinstance(value, dict):
@@ -486,22 +437,21 @@ def _validate_config(
     }
     for keys, expected in checks.items():
         actual = get(*keys)
-        if actual != expected or (v2_bytes is not None and type(actual) is not type(expected)):
+        if actual != expected or type(actual) is not type(expected):
             raise ValueError(f"A2D config {'/'.join(keys)} differs: {actual!r} != {expected!r}")
-    if v2_bytes is not None:
-        if any(type(gpu) is not int for gpu in get("launch", "gpu_ids")):
-            raise ValueError("V2 A2D config GPU ordinal must be integer 0")
-        dataset_sources = get("dataloaders", "train", "data_or_config")
-        if not isinstance(dataset_sources, list) or len(dataset_sources) != 1:
-            raise ValueError("V2 A2D config requires exactly one dataset source")
-        train = get("train")
-        for name in ("start_step", "max_epochs"):
-            if type(train.get(name, 0)) is not int or train.get(name, 0) != 0:
-                raise ValueError(f"V2 A2D config train/{name} must be integer 0")
-        if train.get("resume") is not None and train.get("resume") is not False:
-            raise ValueError("V2 A2D config cannot resume")
-        if type(train.get("seed", 6666)) is not int or train.get("seed", 6666) != 6666:
-            raise ValueError("V2 A2D config requires seed 6666")
+    if any(type(gpu) is not int for gpu in get("launch", "gpu_ids")):
+        raise ValueError("A2D config GPU ordinal must be integer 0")
+    dataset_sources = get("dataloaders", "train", "data_or_config")
+    if not isinstance(dataset_sources, list) or len(dataset_sources) != 1:
+        raise ValueError("A2D config requires exactly one dataset source")
+    train = get("train")
+    for name in ("start_step", "max_epochs"):
+        if type(train.get(name, 0)) is not int or train.get(name, 0) != 0:
+            raise ValueError(f"A2D config train/{name} must be integer 0")
+    if train.get("resume") is not None and train.get("resume") is not False:
+        raise ValueError("A2D config cannot resume")
+    if type(train.get("seed", 6666)) is not int or train.get("seed", 6666) != 6666:
+        raise ValueError("A2D config requires seed 6666")
     expected_paths = {
         ("models", "pretrained"): checkpoint,
         ("dataloaders", "train", "data_or_config", "0", "data_path"): dataset,
@@ -527,7 +477,7 @@ def _validate_config(
     return value
 
 
-def v2_inputs(sources: TaskSources) -> dict[str, Path]:
+def plan_inputs_for(sources: TaskSources) -> dict[str, Path]:
     artifacts = sources.recipe_root
     return {
         **{path.name: path for path in sources.base_paths},
@@ -539,39 +489,39 @@ def v2_inputs(sources: TaskSources) -> dict[str, Path]:
     }
 
 
-def read_v2_config(config: Path, sources: TaskSources, steps: int) -> tuple[bytes, dict[str, Any]]:
-    inputs = v2_inputs(sources)
+def read_approved_config(config: Path, sources: TaskSources, steps: int) -> tuple[bytes, dict[str, Any]]:
+    inputs = plan_inputs_for(sources)
     raw = config.read_bytes()
     value = _validate_config(
         config, checkpoint=sources.checkpoint, dataset=sources.dataset,
         tokenizer=sources.tokenizer, fast_tokenizer=inputs["fast_tokenizer"],
-        norm_stats=inputs["norm_stats"], steps=steps, v2_bytes=raw,
+        norm_stats=inputs["norm_stats"], steps=steps, raw=raw,
     )
     return raw, value
 
 
-def _load_v2_plan(
+def _load_sample_plan(
     raw: bytes, steps: int, observed: dict[str, Any],
 ) -> dict[str, list[str]]:
     plan = strict_json(raw)
     if not isinstance(plan, dict) or set(plan) != {
         "schema_version", "start_step", "steps", "sample_ids_by_rank", "provenance",
-    } or plan["schema_version"] != "2":
-        raise ValueError("V2 sample plan must be an explicit version 2 plan with provenance")
+    } or plan["schema_version"] != SAMPLE_PLAN_SCHEMA_VERSION:
+        raise ValueError("sample plan must be a current plan with provenance")
     if type(plan["start_step"]) is not int or plan["start_step"] != 0 or (
         type(plan["steps"]) is not int or plan["steps"] != steps
     ):
-        raise ValueError("V2 sample plan does not match the requested step window")
+        raise ValueError("sample plan does not match the requested step window")
     if plan["provenance"] != observed:
-        raise ValueError("V2 sample plan provenance differs from the approved config or native input digests")
+        raise ValueError("sample plan provenance differs from the approved config or native input digests")
     samples = plan["sample_ids_by_rank"]
     if not isinstance(samples, dict) or set(samples) != {"0"}:
-        raise ValueError("V2 sample plan must contain only rank 0")
+        raise ValueError("sample plan must contain only rank 0")
     values = samples["0"]
     if not isinstance(values, list) or len(values) != steps or not all(
         isinstance(value, str) and value.strip() for value in values
     ):
-        raise ValueError(f"V2 sample plan must contain exactly {steps} non-empty sample IDs for rank 0")
+        raise ValueError(f"sample plan must contain exactly {steps} non-empty sample IDs for rank 0")
     return samples
 
 
@@ -604,55 +554,22 @@ def _environment_manifest(executable: Path, role: str) -> dict[str, Any]:
             "packages": observed["packages"], "native_libraries": observed["native_libraries"]}
 
 
-def _load_samples(path: Path) -> dict[str, list[str]]:
-    raw: Any = json.loads(path.read_text())
-    samples = raw.get("sample_ids_by_rank", raw) if isinstance(raw, dict) else raw
-    if not isinstance(samples, dict) or set(samples) != {"0"}:
-        raise ValueError("sample plan must map exactly rank '0' to one ordered list")
-    values = samples["0"]
-    if not isinstance(values, list) or len(values) != 1 or not all(
-        isinstance(item, str) and item.strip() for item in values
-    ):
-        raise ValueError("sample plan must provide exactly one non-empty sample ID for rank 0")
-    return {"0": values}
-
-
-def _legacy_sources(artifacts: Path, docker_root: Path) -> TaskSources:
-    return TaskSources(
-        base_paths=tuple(artifacts / name for name in RECIPE_BASE_NAMES),
-        transplant_path=docker_root / "target",
-        landing_dir="loongforge/embodied",
-        base_env=_ensure_venv(docker_root, "base"),
-        target_env=_ensure_venv(docker_root, "target"),
-        tokenizer=artifacts / "ckpt/paligemma-3b-pt-224",
-        checkpoint=artifacts / "ckpt/open-gigaai/GigaBrain-0.7-3.5B-Base",
-        dataset=artifacts
-        / "data/agibot-world/AgiBotWorldLerobot_v30/agibotworld/task_327",
-        recipe_root=artifacts,
-    )
-
-
 def build_task(
     sample_plan: Path,
     *,
-    artifacts: Path | None = None,
     docker_root: Path,
     probe: Path,
     cuda_include: Path,
-    sources: TaskSources | None = None,
-    window: Window | None = None,
-    approved_config: Path | None = None,
+    sources: TaskSources,
+    window: Window,
+    approved_config: Path,
 ) -> dict[str, Any]:
     cuda_include = cuda_include_path(cuda_include)
     ptxas = cuda_ptxas_path(cuda_include)
-    if window is not None and (sources is None or approved_config is None):
-        raise ValueError("V2 requires the explicit owner input and approved config")
-    samples = _load_samples(sample_plan) if window is None else None
-    sources = sources or _legacy_sources(artifacts or ARTIFACTS, docker_root)
     artifacts = sources.recipe_root
     base_python = sources.base_env
     target_python = sources.target_env
-    config = approved_config if window is not None else docker_root / "configs/native_a2d_one_step/config.json"
+    config = approved_config
     probe = probe.resolve()
     by_name = {path.name: path for path in sources.base_paths}
     required_directories = [
@@ -683,22 +600,12 @@ def build_task(
         if not path.is_file():
             raise ValueError(f"required input is not a file: {path}")
 
-    norm_stats = artifacts / "data/agibot-world/AgiBotWorldLerobot/agibot_a2d_norm_stats.json"
-    fast_tokenizer = artifacts / "ckpt/physical-intelligence/fast"
-    v2_evidence = None
-    plan_inputs = {}
-    if window is None:
-        config_value = _validate_config(
-            config, checkpoint=sources.checkpoint, dataset=sources.dataset,
-            tokenizer=sources.tokenizer, fast_tokenizer=fast_tokenizer, norm_stats=norm_stats,
-        )
-    else:
-        approved_bytes, config_value = read_v2_config(config, sources, window.steps)
-        observed = provenance(config, approved_bytes, v2_inputs(sources))
-        plan_bytes = sample_plan.read_bytes()
-        samples = _load_v2_plan(plan_bytes, window.steps, observed)
-        plan_inputs = observed["inputs"]
-        v2_evidence = {"approved-config.json": approved_bytes, "sample-plan.json": plan_bytes}
+    approved_bytes, config_value = read_approved_config(config, sources, window.steps)
+    observed = provenance(config, approved_bytes, plan_inputs_for(sources))
+    plan_bytes = sample_plan.read_bytes()
+    samples = _load_sample_plan(plan_bytes, window.steps, observed)
+    plan_inputs = observed["inputs"]
+    evidence = {"approved-config.json": approved_bytes, "sample-plan.json": plan_bytes}
     config_fast = Path(
         str(config_value["dataloaders"]["train"]["transform"]["prompt_cfg"]["fast_tokenizer_path"])
     )
@@ -709,11 +616,11 @@ def build_task(
     asset_bundle, staged_fast, staged_norm = _stage_native_assets(
         config_fast, config_norm, docker_root
     )
-    if window is not None and (
+    if (
         fingerprint(staged_fast) != plan_inputs["fast_tokenizer"]["sha256"]
         or fingerprint(staged_norm) != plan_inputs["norm_stats"]["sha256"]
     ):
-        raise ValueError("staged FAST or norm stats do not match V2 sample plan provenance")
+        raise ValueError("staged FAST or norm stats do not match sample plan provenance")
     # The native config must consume the immutable staged copies, not mutable
     # artifact paths that Preflight would otherwise never fingerprint.
     config_value = json.loads(json.dumps(config_value))
@@ -723,7 +630,7 @@ def build_task(
         norm_paths[key] = str(staged_norm)
     transform["prompt_cfg"]["fast_tokenizer_path"] = str(staged_fast)
     stage_root, staged_probe, staged_config = _stage_probe_package(
-        probe, docker_root, config_value, v2_evidence=v2_evidence,
+        probe, docker_root, config_value, evidence=evidence,
     )
 
     base_revision = _git_version(by_name["giga-brain-0"])
@@ -754,20 +661,27 @@ def build_task(
         "dataset": _binding(sources.dataset, sources.dataset.name, digest=False),
         "checkpoint": _binding(sources.checkpoint, sources.checkpoint.name, digest=False),
         "tokenizer": _binding(sources.tokenizer, sources.tokenizer.name, digest=False),
-        "config": _binding(staged_config, "native_a2d_one_step-bound", digest=False),
+        "config": _binding(staged_config, "native_a2d_v2-bound", digest=False),
+        "approved_config": {**observed["config"], "version": "native_a2d_v2-approved"},
+        "fast_tokenizer": _binding(staged_fast, "native-a2d-bound-fast"),
+        "norm_stats": _binding(staged_norm, "native-a2d-bound-norm"),
         "probe": _binding(staged_probe, "native-giga07-probe-bound", digest=False),
     }
+    for name in ("dataset", "tokenizer"):
+        assets[name]["sha256"] = plan_inputs[name]["sha256"]
     # Keep the official native script separate from the collector.  The probe
     # receives exactly --config/--entrypoint/--output and invokes this script.
     entrypoint = by_name["giga-brain-0"] / "scripts/train.py"
     task = {
-        "schema_version": "1",
+        "schema_version": SCHEMA_VERSION,
         "task_id": "giga-brain07-train",
         "model": "giga-brain0.7",
         "scope": "train",
         "evidence_kind": "official_base",
-        "base_paths": [_binding(path, digest=False) for path in sources.base_paths] + [
-            _binding(artifacts / "envs/gb0_shims", digest=False),
+        "base_paths": [
+            {**plan_inputs[name], "version": source_revisions.get(name, "docker-stage-unversioned")}
+            for name in (*(path.name for path in sources.base_paths), "shims")
+        ] + [
             _binding(asset_bundle, "native-giga07-bound-assets"),
             _binding(stage_root, "bound-probe-root"),
         ],
@@ -808,7 +722,7 @@ def build_task(
                 "TOKENIZERS_PARALLELISM": "false",
             },
             "timeout_seconds": 3600,
-            "artifacts": ["checkpoint.json"],
+            "artifacts": ["checkpoint.json", "native-observation.json"],
         },
         "target_launch": {
             "status": "pending_candidate",
@@ -832,164 +746,69 @@ def build_task(
             },
             "step_unit": "global_optimizer_step",
             "start_step": 0,
-            "steps": 1,
-            "gradient_capture": ["post_sync_pre_clip"],
-            "lr_capture": "before_optimizer_step",
+            "steps": window.steps,
             "sample_ids_by_rank": samples,
         },
-        "comparison": {"mode": "deterministic", "base_repetitions": 2, "rule": {"kind": "fp32_bits"}},
+        "metrics": {"total_loss": {"required": True, "semantics": (
+            "Unrounded synchronized scalar passed to native backward for every completed "
+            "optimizer step on every rank"
+        )}},
+        "comparison": {
+            "base_repetitions": window.base_repetitions,
+            "target_repetitions": window.target_repetitions,
+            "rule": {"kind": "absolute_difference", "metric": "total_loss", "atol": 0.01, "inclusive": False},
+        },
         "budget": {
             "gpus": 1,
             "min_free_memory_mib": 81920,
-            "max_base_runs": 2,
+            "max_base_runs": MAX_BASE_RUNS,
             "max_gpu_hours": 2,
             "max_wall_seconds": 7200,
             "max_repair_rounds": 1,
         },
     }
-    if window is not None:
-        task["schema_version"] = "2"
-        task["budget"]["max_base_runs"] = MAX_BASE_RUNS
-        task["assets"]["config"]["version"] = "native_a2d_v2-bound"
-        task["assets"]["approved_config"] = {**observed["config"], "version": "native_a2d_v2-approved"}
-        task["assets"]["fast_tokenizer"] = _binding(staged_fast, "native-a2d-bound-fast")
-        task["assets"]["norm_stats"] = _binding(staged_norm, "native-a2d-bound-norm")
-        task["base_paths"][:len(sources.base_paths) + 1] = [
-            {**plan_inputs[name], "version": source_revisions.get(name, "docker-stage-unversioned")}
-            for name in (*(path.name for path in sources.base_paths), "shims")
-        ]
-        for name in ("dataset", "tokenizer"):
-            task["assets"][name]["sha256"] = plan_inputs[name]["sha256"]
-        task["training"]["steps"] = window.steps
-        del task["training"]["gradient_capture"], task["training"]["lr_capture"]
-        task["metrics"] = {"total_loss": {"required": True, "semantics": (
-            "Unrounded synchronized scalar passed to native backward for every completed "
-            "optimizer step on every rank"
-        )}}
-        task["comparison"] = {
-            "base_repetitions": window.base_repetitions,
-            "target_repetitions": window.target_repetitions,
-            "rule": {"kind": "absolute_difference", "metric": "total_loss", "atol": 0.01, "inclusive": False},
-        }
-        task["base_launch"]["artifacts"].append("native-observation.json")
     validate(task)
     return task
 
 
-def _infer_docker_root(sources: TaskSources) -> Path:
-    roots: set[Path] = set()
-    for executable in (sources.base_env, sources.target_env):
-        parents = executable.parents
-        if len(parents) >= 4 and parents[2].name == "envs":
-            roots.add(parents[3])
-    if len(roots) != 1:
-        raise ValueError(
-            "cannot infer one Docker staging root from base_env/target_env; "
-            "pass --docker-root"
-        )
-    return next(iter(roots))
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--task", type=Path, help="strict ten-key V3.1 owner input")
+    parser.add_argument("--task", type=Path, required=True, help="strict ten-key owner input")
     parser.add_argument("--sample-plan", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--artifacts-root", type=Path)
-    parser.add_argument("--docker-root", type=Path)
+    parser.add_argument("--docker-root", type=Path, required=True)
     parser.add_argument("--probe", type=Path, default=PROBE)
     parser.add_argument("--cuda-include", type=Path, default=CUDA_INCLUDE, help="CUDA toolkit include directory with cuda.h")
-    parser.add_argument("--force", action="store_true", help="replace an existing generated task")
-    parser.add_argument("--schema-version", choices=("1", "2"), default="1")
-    parser.add_argument("--config", type=Path, help="approved native config JSON (V2 only)")
-    parser.add_argument("--steps", type=int, help="number of optimizer steps starting at zero (V2 only)")
-    parser.add_argument("--base-repetitions", type=int, help="approved BASE run count (V2 only)")
-    parser.add_argument("--target-repetitions", type=int, help="approved TARGET run count (V2 only)")
+    parser.add_argument("--schema-version", choices=(SCHEMA_VERSION,), help=argparse.SUPPRESS)
+    parser.add_argument("--config", type=Path, required=True, help="approved native config JSON")
+    parser.add_argument("--steps", type=int, required=True, help="number of optimizer steps starting at zero")
+    parser.add_argument("--base-repetitions", type=int, required=True, help="approved BASE run count")
+    parser.add_argument("--target-repetitions", type=int, required=True, help="approved TARGET run count")
     args = parser.parse_args(argv)
     try:
-        v2_options = (args.config, args.steps, args.base_repetitions, args.target_repetitions)
-        window = None
-        if args.schema_version == "2":
-            if any(value is None for value in (*v2_options, args.task, args.docker_root)) or args.force:
-                raise ValueError("V2 requires --task, --config, --docker-root, --steps, --base-repetitions, "
-                                 "and --target-repetitions and does not allow --force")
-            window = Window(args.steps, args.base_repetitions, args.target_repetitions)
-        elif any(value is not None for value in v2_options):
-            raise ValueError("--config and window options require --schema-version 2")
-        sources = load_task_input(args.task) if args.task else None
-        if sources:
-            artifacts = sources.recipe_root
-            if args.artifacts_root is not None and not _same_lexical_path(
-                args.artifacts_root, artifacts
-            ):
-                raise ValueError(
-                    "--artifacts-root conflicts with V3.1 base_paths: "
-                    f"{args.artifacts_root} != {artifacts}"
-                )
-            docker_root = args.docker_root or _infer_docker_root(sources)
-            protected = [
-                args.sample_plan,
-                TEMPLATE_PATH,
-                FSDP2_LAUNCHER,
-                args.probe,
-                args.task,
-                *sources.base_paths,
-                sources.base_env,
-                sources.target_env,
-                sources.tokenizer,
-                sources.checkpoint,
-                sources.dataset,
-                sources.transplant_path,
-                artifacts / "envs/gb0_shims",
-                artifacts / "ckpt/physical-intelligence/fast",
-                artifacts / "data/agibot-world/AgiBotWorldLerobot"
-                / "agibot_a2d_norm_stats.json",
-                docker_root / "configs",
-                docker_root / "envs",
-                docker_root / "manifests",
-                docker_root / "task",
-                docker_root / "task-stages",
-                docker_root / "asset-stages",
-                docker_root / "configs/native_a2d_one_step/config.json",
-            ]
-        else:
-            artifacts = args.artifacts_root or ARTIFACTS
-            docker_root = args.docker_root or DOCKER_ROOT
-            protected = [
-                args.sample_plan,
-                TEMPLATE_PATH,
-                FSDP2_LAUNCHER,
-                artifacts,
-                docker_root / "configs",
-                docker_root / "envs",
-                docker_root / "manifests",
-                docker_root / "target",
-                docker_root / "task",
-                docker_root / "task-stages",
-                docker_root / "asset-stages",
-                args.probe,
-                docker_root / "configs/native_a2d_one_step/config.json",
-            ]
+        window = Window(args.steps, args.base_repetitions, args.target_repetitions)
+        sources = load_task_input(args.task)
+        if args.artifacts_root is not None and not _same_lexical_path(args.artifacts_root, sources.recipe_root):
+            raise ValueError("--artifacts-root conflicts with owner base_paths")
+        docker_root = output_path(args.docker_root)
+        destination = output_path(args.output)
         cuda_include = cuda_include_path(args.cuda_include)
-        if window is not None:
-            if docker_root.exists() or docker_root.is_symlink():
-                raise ValueError(f"V2 --docker-root must be a fresh staging directory: {docker_root}")
-            v2_protected = [args.config, artifacts, PROJECT_ROOT, args.task, args.sample_plan,
-                            sources.transplant_path, sources.base_env.parent.parent,
-                            sources.target_env.parent.parent, *v2_inputs(sources).values(),
-                            sources.checkpoint, args.probe, cuda_include, cuda_ptxas_path(cuda_include)]
-            if any(overlaps(docker_root.resolve(), path.resolve()) for path in v2_protected):
-                raise ValueError(f"V2 stage overlaps an immutable input: {docker_root}")
-            protected.extend([*v2_protected, docker_root])
-            if any(overlaps(args.output.resolve(), path.resolve()) for path in protected):
-                raise ValueError(f"output overlaps an immutable input: {args.output}")
-        if any(_overlaps(args.output, path) for path in [*protected, cuda_include, cuda_ptxas_path(cuda_include)]):
+        if docker_root.exists() or docker_root.is_symlink():
+            raise ValueError(f"--docker-root must be a fresh staging directory: {docker_root}")
+        protected = [args.config, sources.recipe_root, PROJECT_ROOT, args.task, args.sample_plan,
+                     sources.transplant_path, sources.base_env.parent.parent,
+                     sources.target_env.parent.parent, *plan_inputs_for(sources).values(),
+                     sources.checkpoint, args.probe, cuda_include, cuda_ptxas_path(cuda_include),
+                     sources.base_env, sources.target_env, FSDP2_LAUNCHER, TEMPLATE_PATH]
+        if any(overlaps(docker_root, path.resolve()) for path in protected):
+            raise ValueError(f"stage overlaps an immutable input: {docker_root}")
+        if any(overlaps(destination, path.resolve()) for path in [*protected, docker_root]):
             raise ValueError(f"output overlaps an immutable input: {args.output}")
-        if (args.output.exists() or (window is not None and args.output.is_symlink())) and not args.force:
-            raise ValueError(f"output already exists (use --force to replace): {args.output}")
+        if destination.exists() or destination.is_symlink():
+            raise ValueError(f"output already exists: {args.output}")
         task = build_task(
             args.sample_plan,
-            artifacts=artifacts,
             docker_root=docker_root,
             probe=args.probe,
             cuda_include=cuda_include,
@@ -997,21 +816,17 @@ def main(argv: list[str] | None = None) -> int:
             window=window,
             approved_config=args.config,
         )
-        args.output.parent.mkdir(parents=True, exist_ok=True)
+        destination.parent.mkdir(parents=True, exist_ok=True)
         text = yaml.safe_dump(task, sort_keys=False)
-        if window is None:
-            args.output.write_text(text)
-        else:
-            with args.output.open("x", encoding="utf-8") as output:
-                output.write(text)
+        with destination.open("x", encoding="utf-8") as output:
+            output.write(text)
         result = {
             "status": "BOUND_TASK_WRITTEN",
-            "task": str(args.output.resolve()),
+            "task": str(destination),
             "sample_plan": str(args.sample_plan.resolve()),
             "scope": task["scope"],
         }
-        if args.task:
-            result["input_task"] = str(args.task)
+        result["input_task"] = str(args.task)
         print(json.dumps(result))
         return 0
     except (OSError, RuntimeError, ValueError, TaskError, subprocess.SubprocessError) as exc:

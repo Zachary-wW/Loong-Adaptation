@@ -1,4 +1,4 @@
-"""Exercise v2 through the CLI and real, independent CPU collector runs."""
+"""Exercise metric declarations through the CLI and real, independent CPU collector runs."""
 
 import hashlib
 import json
@@ -39,7 +39,7 @@ if mode == 'duplicate_metric':
 '''
 
 
-class VersionTwoTests(CliFixture):
+class MetricContractTests(CliFixture):
     def setup_collector(self, *, second=False):
         metric, asset, name, count, target = (
             ("squared residual", "batch_manifest", "residual.py", 2, 1) if second else
@@ -59,7 +59,6 @@ class VersionTwoTests(CliFixture):
                                   "diagnostic": {"required": False, "semantics": "Optional observation"}})
         self.task["base_launch"].update(entrypoint=str(self.entry))
         self.task["base_launch"]["args"][3] = "{" + asset + "}"
-        del self.task["training"]["gradient_capture"], self.task["training"]["lr_capture"]
         self.task["comparison"] = {"base_repetitions": count, "target_repetitions": target,
                                    "rule": {"kind": "absolute_difference", "metric": metric,
                                             "atol": 0.0, "inclusive": not second}}
@@ -123,10 +122,10 @@ class VersionTwoTests(CliFixture):
             "huge_int": "non-finite/invalid", "duplicate_metric": "duplicate JSON key",
         }.items():
             with self.subTest(mode=mode):
-                self.mode_for_v2(mode)
+                self.set_metric_mode(mode)
                 self.assert_blocked(error)
 
-    def mode_for_v2(self, mode):
+    def set_metric_mode(self, mode):
         config = json.loads(self.config.read_text())
         self.config.write_text(json.dumps({**config, "mode": mode}))
 

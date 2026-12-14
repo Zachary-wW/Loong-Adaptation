@@ -20,7 +20,7 @@ from goal.common import (
     sha256_file,
     string,
 )
-from task import TaskError
+from task import SCHEMA_VERSION as TASK_SCHEMA_VERSION, TaskError
 from task.preflight import fingerprint, observe_environment
 from task.schema import canonical, digest, validate
 
@@ -239,18 +239,6 @@ def _normalize_launch(value, origin: Path):
     return result
 
 
-def _normalize_comparison(value, origin: Path):
-    if not isinstance(value, dict) or value.get("mode") != "nondeterministic":
-        return value
-    result = copy.deepcopy(value)
-    rule = result.get("rule")
-    require(isinstance(rule, dict), "comparison.rule must be a mapping")
-    if rule.get("calibration") is not None:
-        rule["calibration"] = _normalize_binding(
-            rule["calibration"], origin, "comparison.rule.calibration")
-    return result
-
-
 def _answers(analysis: dict) -> dict:
     value = analysis.get("answers", {})
     require(isinstance(value, dict), "analysis.answers must be a mapping")
@@ -301,8 +289,7 @@ def _compose(inspection: dict, analysis: dict) -> tuple[dict, list[str]]:
     require(task.get("model"), "analysis must provide or preserve the model")
     task["model"] = string(task["model"], "model")
 
-    task["schema_version"] = task.get("schema_version", "2")
-    require(task["schema_version"] in {"1", "2"}, "task.schema_version must be '1' or '2'")
+    task.setdefault("schema_version", TASK_SCHEMA_VERSION)
     if task.get("task_id") is None:
         task["task_id"] = _derive_task_id(task["model"])
     string(task["task_id"], "task_id")
@@ -350,8 +337,6 @@ def _compose(inspection: dict, analysis: dict) -> tuple[dict, list[str]]:
     task["base_env"] = _normalize_environment(task.get("base_env"), inspection, "base_env", origin)
     task["target_env"] = _normalize_environment(task.get("target_env"), inspection, "target_env", origin)
     task["base_launch"] = _normalize_launch(task.get("base_launch"), origin)
-    if task.get("comparison") is not None:
-        task["comparison"] = _normalize_comparison(task["comparison"], origin)
 
     if owner_inputs.get("gpus") is not None:
         budget = task.get("budget")

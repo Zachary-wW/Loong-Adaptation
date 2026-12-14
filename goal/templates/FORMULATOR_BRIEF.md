@@ -31,8 +31,8 @@ thresholds, or budgets.
 
 ## Analysis contract
 
-Keep the analysis at `schema_version: "1"`. Put the requested Task fields under
-`task` and use the Task schema directly:
+The analysis envelope uses `schema_version: "1"`. Its nested `task` uses
+`schema_version: "2"`. Keep both values from the generated template.
 
 - Inspected `base_paths`, `transplant_path`, checkpoint, datasets, tokenizer,
   and interpreter paths are immutable facts. Do not replace them.

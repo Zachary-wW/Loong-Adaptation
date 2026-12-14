@@ -262,9 +262,6 @@ def preflight(task, task_path, output, *, allow_fixture=False):
     base_roots = [Path(item["path"]) for item in contract["base_paths"]]
     require(all(path.is_dir() for path in base_roots), "base_paths must bind source directories")
     contract["assets"] = {key: identity(item, origin, f"assets.{key}") for key, item in task["assets"].items()}
-    if task["comparison"].get("mode") == "nondeterministic":
-        contract["comparison"] = {**task["comparison"], "rule": {**task["comparison"]["rule"],
-            "calibration": identity(task["comparison"]["rule"]["calibration"], origin, "calibration")}}
     contract["base_env"] = environment(task["base_env"], origin, "base_env")
     contract["target_env"] = environment(task["target_env"], origin, "target_env")
     transplant = resolve(task["transplant_path"], origin)
@@ -355,8 +352,6 @@ def preflight(task, task_path, output, *, allow_fixture=False):
 def immutable_bindings(contract):
     result = list(contract["base_paths"]) + list(contract["assets"].values())
     result += [contract[key]["manifest"] for key in ("base_env", "target_env")]
-    if contract["comparison"].get("mode") == "nondeterministic":
-        result.append(contract["comparison"]["rule"]["calibration"])
     return result
 
 

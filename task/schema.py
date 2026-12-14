@@ -12,7 +12,6 @@ import yaml
 
 from task import SCHEMA_VERSION, TaskError
 
-SUPPORTED_VERSIONS = (SCHEMA_VERSION, "2")
 LAUNCH_PLACEHOLDERS = frozenset({"output_dir", "seed", "start_step", "steps"})
 
 
@@ -127,7 +126,7 @@ def validate_metrics(metrics):
     require(any(spec["required"] for spec in metrics.values()), "metrics must declare at least one required metric")
 
 
-def validate_comparison_v2(comparison, metrics):
+def validate_comparison(comparison, metrics):
     fields(comparison, "comparison", ("base_repetitions", "target_repetitions", "rule"))
     for key in ("base_repetitions", "target_repetitions"):
         integer(comparison[key], f"comparison.{key}", 1)
@@ -143,13 +142,14 @@ def validate_comparison_v2(comparison, metrics):
 
 def validate(value):
     require(isinstance(value, dict), "unbound or invalid task: expected a mapping")
-    version = value.get("schema_version")
-    require(version in SUPPORTED_VERSIONS, "unsupported schema_version (expected '1' or '2')")
-    v2 = version == "2"
+    require(value.get("schema_version") == SCHEMA_VERSION,
+            f"unsupported schema_version (expected '{SCHEMA_VERSION}'). "
+            "Regenerate the task with declared metrics and comparison rules. "
+            "Use the original checkout to verify old freezes.")
     task_fields = ("schema_version", "task_id", "model", "scope", "evidence_kind", "base_paths",
                    "transplant_path", "landing_dir", "write_paths", "base_env", "target_env",
-                   "assets", "base_launch", "target_launch", "training", "comparison", "budget")
-    fields(value, "task", task_fields + (("metrics",) if v2 else ()))
+                   "assets", "base_launch", "target_launch", "training", "metrics", "comparison", "budget")
+    fields(value, "task", task_fields)
     task = copy.deepcopy(value)
     require(isinstance(task["task_id"], str) and
             re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}", task["task_id"]), "invalid task_id")
@@ -171,13 +171,10 @@ def validate(value):
         for field in ("python", "python_version", "version"):
             text(env[field], f"{key}.{field}")
         binding(env["manifest"], f"{key}.manifest")
-    if v2:
-        require(isinstance(task["assets"], dict), "assets must be a mapping")
-        for name in task["assets"]:
-            text(name, "asset name")
-            require(name not in LAUNCH_PLACEHOLDERS, f"asset name collides with built-in launch placeholder: {name}")
-    else:
-        fields(task["assets"], "assets", ("dataset", "checkpoint", "tokenizer", "config"), ("probe",))
+    require(isinstance(task["assets"], dict), "assets must be a mapping")
+    for name in task["assets"]:
+        text(name, "asset name")
+        require(name not in LAUNCH_PLACEHOLDERS, f"asset name collides with built-in launch placeholder: {name}")
     for key, item in task["assets"].items():
         binding(item, f"assets.{key}")
     launch = task["base_launch"]
@@ -208,7 +205,7 @@ def validate(value):
     training_fields = ("seed", "precision", "micro_batch_size", "world_size",
                        "gradient_accumulation_steps", "optimizer", "scheduler", "step_unit",
                        "start_step", "steps", "sample_ids_by_rank")
-    fields(train, "training", training_fields + (() if v2 else ("gradient_capture", "lr_capture")))
+    fields(train, "training", training_fields)
     integer(train["seed"], "training.seed")
     require(train["precision"] in ("fp32", "bf16", "fp16"), "invalid training.precision")
     require(train["step_unit"] == "global_optimizer_step", "step_unit must be global_optimizer_step")
@@ -219,15 +216,7 @@ def validate(value):
         fields(train[key], f"training.{key}", ("name", "config"))
         text(train[key]["name"], f"training.{key}.name")
         require(isinstance(train[key]["config"], dict), f"training.{key}.config must be a mapping")
-    if v2:
-        validate_metrics(task["metrics"])
-    else:
-        captures = train["gradient_capture"]
-        require(isinstance(captures, list) and captures and len(set(captures)) == len(captures),
-                "gradient_capture must name unique required channels")
-        for item in captures:
-            text(item, "training.gradient_capture")
-        text(train["lr_capture"], "training.lr_capture")
+    validate_metrics(task["metrics"])
     samples = train["sample_ids_by_rank"]
     require(isinstance(samples, dict) and set(samples) == {str(i) for i in range(train["world_size"])},
             "sample_ids_by_rank must contain every rank as a string key")
@@ -237,34 +226,11 @@ def validate(value):
                 f"sample_ids_by_rank[{rank}] must contain {count} ordered sample IDs")
         for item in ids:
             text(item, f"sample_ids_by_rank[{rank}]")
-    comparison = task["comparison"]
-    if v2:
-        validate_comparison_v2(comparison, task["metrics"])
-    else:
-        validate_comparison_v1(comparison)
+    validate_comparison(task["comparison"], task["metrics"])
     validate_budget(task)
     task["stages"] = ["adaptation", "precision"]
     task["required_checks"] = ["functional", "data", "numerics", "integrity", "final_contract"]
     return task
-
-
-def validate_comparison_v1(comparison):
-    fields(comparison, "comparison", ("mode", "base_repetitions", "rule"))
-    require(comparison["mode"] in ("deterministic", "nondeterministic"), "invalid comparison.mode")
-    minimum = 2 if comparison["mode"] == "deterministic" else 3
-    integer(comparison["base_repetitions"], "comparison.base_repetitions", minimum)
-    if comparison["mode"] == "deterministic":
-        fields(comparison["rule"], "comparison.rule", ("kind",))
-        require(comparison["rule"]["kind"] == "fp32_bits", "deterministic rule must be fp32_bits")
-    else:
-        fields(comparison["rule"], "comparison.rule", ("kind", "atol", "rtol", "calibration"))
-        require(comparison["rule"]["kind"] == "tolerance", "nondeterministic rule must be tolerance")
-        number(comparison["rule"]["atol"], "comparison.rule.atol")
-        number(comparison["rule"]["rtol"], "comparison.rule.rtol")
-        binding(comparison["rule"]["calibration"], "comparison.rule.calibration")
-    # Freeze the TARGET sample count now, even though candidate launch binds later.
-    comparison["target_repetitions"] = (1 if comparison["mode"] == "deterministic"
-                                         else comparison["base_repetitions"])
 
 
 def validate_budget(task):

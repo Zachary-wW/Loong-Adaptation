@@ -6,11 +6,9 @@ metrics for a failed official command.
 """
 
 import json
-import math
 import os
 import signal
 import shutil
-import struct
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -96,42 +94,19 @@ def collect(attempt, contract):
     expected_keys = {(step, rank) for step in range(train["start_step"], train["start_step"] + train["steps"])
                      for rank in range(train["world_size"])}
     observed = {}
-    v2 = contract["schema_version"] == "2"
-    declared = contract["metrics"] if v2 else {}
+    declared = contract["metrics"]
     required = {name for name, spec in declared.items() if spec["required"]}
-    record_fields = {"step", "rank", "metrics"} if v2 else {"step", "rank", "loss", "grad_norm", "lr", "gradients"}
     for record in records:
-        require(isinstance(record, dict) and set(record) == record_fields,
-                "BASE metrics record must contain step, rank, metrics" if v2 else
-                "BASE metrics record must contain step, rank, loss, grad_norm, lr, gradients")
+        require(isinstance(record, dict) and set(record) == {"step", "rank", "metrics"},
+                "BASE metrics record must contain step, rank, metrics")
         require(type(record["step"]) is int and type(record["rank"]) is int,
                 "BASE metric step/rank must be integers")
         key = record["step"], record["rank"]
         require(key in expected_keys and key not in observed, f"unexpected or duplicate BASE step/rank: {key}")
-        if v2:
-            validate_metric_values(record["metrics"], declared, required, key)
-            observed[key] = record
-            continue
-        require(isinstance(record["gradients"], dict) and
-                set(record["gradients"]) == set(train["gradient_capture"]),
-                f"BASE missing or unexpected gradient channels at {key}")
-        for name, value in [(name, record[name]) for name in ("loss", "grad_norm", "lr")] + list(record["gradients"].items()):
-            require(type(value) in (int, float) and math.isfinite(value), f"non-finite/missing BASE metric {name} at {key}")
-            try:
-                require(math.isfinite(struct.unpack("!f", struct.pack("!f", value))[0]),
-                        f"BASE metric is not a finite FP32 scalar: {name}")
-            except OverflowError as exc:
-                raise TaskError(f"BASE metric overflows FP32: {name}") from exc
+        validate_metric_values(record["metrics"], declared, required, key)
         observed[key] = record
     require(set(observed) == expected_keys, "BASE metrics are missing required steps/ranks")
     return [observed[key] for key in sorted(observed)]
-
-
-def fp32_signature(records):
-    return [[record["step"], record["rank"],
-             *[struct.pack("!f", record[key]).hex() for key in ("loss", "grad_norm", "lr")],
-             {key: struct.pack("!f", value).hex() for key, value in sorted(record["gradients"].items())}]
-            for record in records]
 
 
 def check_gpu_launch(gpu_inventory, min_free_memory_mib, attempt):
@@ -289,9 +264,6 @@ def run_base(contract, baseline, contract_path):
     baseline.mkdir()
     started = time.monotonic()
     repetitions = contract["comparison"]["base_repetitions"]
-    legacy = contract["schema_version"] == "1"
-    deterministic = legacy and contract["comparison"]["mode"] == "deterministic"
-    signatures = []
     runs = []
     for index in range(repetitions):
         check_identities(contract)
@@ -384,17 +356,12 @@ def run_base(contract, baseline, contract_path):
             (attempt / "invocation.json").write_bytes(canonical(invocation))
         check_identities(contract)
         require(exit_code == 0, f"BASE failed with exit {exit_code}; evidence: {attempt}")
-        records = collect(attempt, contract)
-        if legacy:
-            signatures.append(fp32_signature(records))
+        collect(attempt, contract)
         runs.append({"path": attempt.name, "exit_code": exit_code,
                      "performance_may_be_affected": performance_may_be_affected,
                      "wall_seconds": invocation["wall_seconds"],
                      "attempt_wall_seconds": time.monotonic() - run_started,
                      "allocated_gpu_hours": invocation["allocated_gpu_hours"]})
-    if deterministic:
-        require(all(value == signatures[0] for value in signatures[1:]),
-                "BASE is not reproducible in FP32 bits; freeze blocked (do not invent tolerances)")
     elapsed = time.monotonic() - started
     require(elapsed <= contract["budget"]["max_wall_seconds"], "BASE exceeded max_wall_seconds")
     allocated = sum(run["allocated_gpu_hours"] for run in runs)
@@ -403,6 +370,6 @@ def run_base(contract, baseline, contract_path):
                "base_invocations": len(runs), "wall_seconds": elapsed, "allocated_gpu_hours": allocated,
                "performance_may_be_affected": any(run["performance_may_be_affected"] for run in runs),
                "gpu_time_measurement": "allocated GPUs × subprocess wall time; not scheduler-measured GPU busy time",
-               "determinism_confirmed": deterministic}
+               "determinism_confirmed": False}
     (baseline / "summary.json").write_bytes(canonical(summary))
     return summary

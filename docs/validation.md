@@ -39,7 +39,7 @@ Loong-Adaptation 把“检查通过”和“可以运行”分开记录。源码
 
 检查实际 optimizer step、rank、指标覆盖和比较规则。每个必选指标必须恰好出现一次，值为有限数，并且所有要求的 BASE/TARGET 次数都有记录。
 
-Task v2 只对 `comparison.rule.metric` 指定的必选指标应用绝对差规则和 `inclusive` 标志。每个位置比较所有 BASE 与 TARGET 重复的组合。Judge 不用步号交集、平均值或 stdout 舍入结果补齐缺失位置。没有可比证据时返回 `INCONCLUSIVE` 或 `NOT_RUN`。
+Task 只对 `comparison.rule.metric` 指定的必选指标应用绝对差规则和 `inclusive` 标志。每个位置比较所有 BASE 与 TARGET 重复的组合。Judge 不用步号交集、平均值或 stdout 舍入结果补齐缺失位置。没有可比证据时返回 `INCONCLUSIVE` 或 `NOT_RUN`。
 
 ## Integrity
 

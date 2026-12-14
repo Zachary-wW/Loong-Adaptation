@@ -50,20 +50,18 @@ for rank, shard in samples.items():
 
 
 class JudgeCLI(CliFixture):
-    def prepare(self, *, inclusive=True, atol=0.01, base_count=1, target_count=1, legacy=False, base_gap=0,
+    def prepare(self, *, inclusive=True, atol=0.01, base_count=1, target_count=1, base_gap=0,
                 metric="objective"):
-        if not legacy:
-            self.entry.write_text(BASE.replace("BASE_GAP", f"+ ({base_gap} if out.name != 'run-001' else 0)"))
-            self.config.write_text('{"a":0,"c":2,"b":1,"d":3}')
-            self.task.update(schema_version="2", assets={"recipe": self.task["assets"]["config"]},
-                             metrics={metric: {"required": True, "semantics": "Actual fixture objective"},
-                                      "extra": {"required": False, "semantics": "Optional scalar"}})
-            self.task["base_launch"]["args"][3] = "{recipe}"
-            del self.task["training"]["gradient_capture"], self.task["training"]["lr_capture"]
-            self.task["training"].update(world_size=2, sample_ids_by_rank={"0": ["a", "b"], "1": ["c", "d"]})
-            self.task["comparison"] = {"base_repetitions": base_count, "target_repetitions": target_count,
-                                       "rule": {"kind": "absolute_difference", "metric": metric,
-                                                "atol": atol, "inclusive": inclusive}}
+        self.entry.write_text(BASE.replace("BASE_GAP", f"+ ({base_gap} if out.name != 'run-001' else 0)"))
+        self.config.write_text('{"a":0,"c":2,"b":1,"d":3}')
+        self.task.update(schema_version="2", assets={"recipe": self.task["assets"]["config"]},
+                         metrics={metric: {"required": True, "semantics": "Actual fixture objective"},
+                                  "extra": {"required": False, "semantics": "Optional scalar"}})
+        self.task["base_launch"]["args"][3] = "{recipe}"
+        self.task["training"].update(world_size=2, sample_ids_by_rank={"0": ["a", "b"], "1": ["c", "d"]})
+        self.task["comparison"] = {"base_repetitions": base_count, "target_repetitions": target_count,
+                                   "rule": {"kind": "absolute_difference", "metric": metric,
+                                            "atol": atol, "inclusive": inclusive}}
         self.save()
         self.cli()
         self.protected = self.root / "protected"
@@ -322,12 +320,14 @@ class JudgeCLI(CliFixture):
         self.judge(status="ERROR")
         self.assertFalse(marker.exists())
 
-    def test_legacy_freeze_keeps_v1_meaning(self):
-        self.prepare(legacy=True)
-        self.judge("numerics", "INCONCLUSIVE")
-        self.judge("integrity", "INCONCLUSIVE")
+    def test_unsupported_freeze_cannot_invoke_collector(self):
+        self.prepare()
+        path = self.output / "freeze.json"
+        path.write_bytes(canonical(dict(json.loads(path.read_bytes()), schema_version="1")))
+        (self.output / "freeze.sha256").write_text(sha256_file(path) + "\n")
+        self.assertIn("unsupported frozen schema_version", self.cli("verify", expected=2).stderr)
+        self.judge("numerics", "ERROR")
         self.assertFalse(list(self.run.rglob("invocation.json")))
-        self.cli("verify")
 
     def test_complete_receipt_cannot_be_substituted_for_another_check(self):
         self.prepare()

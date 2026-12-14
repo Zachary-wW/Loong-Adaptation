@@ -63,17 +63,16 @@ for step in range(args.start_step, args.start_step + args.steps):
         value = float(step + 1)
         if mode == 'unstable' and out.name != 'run-001':
             value += 1.0
-        record = {'step': step, 'rank': rank, 'loss': value, 'grad_norm': 0.5,
-                  'lr': 0.001, 'gradients': {key: 0.25 for key in train['gradient_capture']}}
+        record = {'step': step, 'rank': rank, 'metrics': {'loss': value, 'grad_norm': 0.5}}
         records.append(record)
 if mode == 'missing_step':
     records.pop()
 if mode == 'duplicate_step':
     records.append(records[0])
 if mode == 'missing_gradient':
-    records[0]['gradients'] = {}
+    del records[0]['metrics']['grad_norm']
 if mode == 'nan':
-    records[0]['loss'] = float('nan')
+    records[0]['metrics']['loss'] = float('nan')
 (out / 'metrics.jsonl').write_text(''.join(json.dumps(record) + '\\n' for record in records))
 if mode == 'extra_artifact':
     (out / 'raw.txt').write_text('local fixture raw output')
@@ -108,7 +107,7 @@ class CliFixture(unittest.TestCase):
         env = {"python": sys.executable, "python_version": ".".join(map(str, sys.version_info[:3])),
                "version": "fixture-environment-v1", "manifest": binding(self.asset_root / "manifest")}
         self.task = {
-            "schema_version": "1", "task_id": "fixture-train", "model": "local-fixture",
+            "schema_version": "2", "task_id": "fixture-train", "model": "local-fixture",
             "scope": "train", "evidence_kind": "local_fixture",
             "base_paths": [binding(self.base)], "transplant_path": str(self.target),
             "landing_dir": "model", "write_paths": ["model", "WORK_LOG.md"],
@@ -124,9 +123,12 @@ class CliFixture(unittest.TestCase):
             "training": {"seed": 42, "precision": "fp32", "micro_batch_size": 1, "world_size": 1,
                 "gradient_accumulation_steps": 1, "optimizer": {"name": "fixture-SGD", "config": {"lr": 0.001}},
                 "scheduler": {"name": "fixture-constant", "config": {}}, "step_unit": "global_optimizer_step",
-                "start_step": 2, "steps": 2, "gradient_capture": ["post_sync_pre_clip"],
-                "lr_capture": "before_optimizer_step", "sample_ids_by_rank": {"0": ["sample-a", "sample-b"]}},
-            "comparison": {"mode": "deterministic", "base_repetitions": 2, "rule": {"kind": "fp32_bits"}},
+                "start_step": 2, "steps": 2, "sample_ids_by_rank": {"0": ["sample-a", "sample-b"]}},
+            "metrics": {"loss": {"required": True, "semantics": "Fixture objective"},
+                        "grad_norm": {"required": True, "semantics": "Gradient norm"}},
+            "comparison": {"base_repetitions": 2, "target_repetitions": 1,
+                           "rule": {"kind": "absolute_difference", "metric": "loss",
+                                    "atol": 0, "inclusive": True}},
             "budget": {"gpus": 0, "max_base_runs": 2, "max_gpu_hours": 0,
                        "max_wall_seconds": 5, "max_repair_rounds": 1}}
         self.save()

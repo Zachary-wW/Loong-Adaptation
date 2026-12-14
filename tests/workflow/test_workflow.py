@@ -33,9 +33,9 @@ DRIVER = ROOT / "tests" / "workflow" / "fixtures" / "driver.py"
 
 
 class WorkflowFixture(CliFixture):
-    def prepare_integration(self, *, legacy=False):
+    def prepare_integration(self):
         self.task["budget"].update(max_wall_seconds=45, max_repair_rounds=1)
-        test_judge_cli.JudgeCLI.prepare(self, legacy=legacy)
+        test_judge_cli.JudgeCLI.prepare(self)
         self.protected.chmod(0o700)
         self.token = self.protected / "token"
         self.token.write_text("local-fixture-auth-token")

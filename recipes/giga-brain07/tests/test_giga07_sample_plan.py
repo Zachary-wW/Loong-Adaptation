@@ -211,30 +211,9 @@ print(json.dumps({
         with self.assertRaises(SAMPLE_PLAN.SamplePlanError):
             SAMPLE_PLAN.validate_cpu_environment(env)
 
-    def test_root_resolution_uses_explicit_then_environment(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="sample-plan-roots-") as temporary:
-            base = Path(temporary)
-            explicit = base / "explicit-train"
-            env_train = base / "env-train"
-            datasets = base / "datasets"
-            brain = base / "brain"
-            for path in (explicit, env_train, datasets, brain):
-                path.mkdir()
-            roots = SAMPLE_PLAN.resolve_native_roots(
-                giga_train_root=explicit,
-                environ={
-                    "GIGA_TRAIN_ROOT": str(env_train),
-                    "GIGA_DATASETS_ROOT": str(datasets),
-                    "GIGA_BRAIN_ROOT": str(brain),
-                },
-            )
-            self.assertEqual(roots.train, explicit.resolve())
-            self.assertEqual(roots.datasets, datasets.resolve())
-            self.assertEqual(roots.brain, brain.resolve())
-            with self.assertRaises(SAMPLE_PLAN.SamplePlanError):
-                SAMPLE_PLAN.resolve_native_roots(
-                    giga_train_root=base / "missing", environ={}
-                )
+    def test_loader_outside_owner_paths_is_rejected(self) -> None:
+        with self.assertRaisesRegex(SAMPLE_PLAN.SamplePlanError, "source binding"):
+            SAMPLE_PLAN._require_bound_module(__name__, (Path(__file__).resolve() / "other",))
 
     def test_native_capture_id_precedence(self) -> None:
         self.assertEqual(SAMPLE_PLAN.capture_sample_id({
@@ -317,11 +296,12 @@ print(json.dumps({
                     "torch": fake_torch,
                 },
             ):
-                observed = SAMPLE_PLAN.collect_sample_id(
-                    config_path,
-                    SAMPLE_PLAN.NativeRoots(None, None, None),
+                giga_train.__file__ = native_module.__file__ = str(config_path)
+                giga_train.load_config.__module__ = "giga_train"
+                observed = SAMPLE_PLAN.collect_sample_ids(
+                    config_path, steps=1, scratch=config_path.parent, bound_roots=(config_path.parent.resolve(),)
                 )
-        self.assertEqual(observed, "9")
+        self.assertEqual(observed, ["9"])
         self.assertEqual(
             calls, {"sync": 1, "get": 1, "prepare_data_loader": 1}
         )
@@ -336,12 +316,12 @@ print(json.dumps({
     def test_sample_plan_is_exclusive_and_contains_only_rank_zero(self) -> None:
         with tempfile.TemporaryDirectory(prefix="sample-plan-output-") as temporary:
             output = Path(temporary) / "nested/sample-plan.json"
-            written = SAMPLE_PLAN.write_sample_plan(output, "sample-7")
-            self.assertEqual(json.loads(written.read_text()), {"0": ["sample-7"]})
-            self.assertEqual(written.read_text(), '{"0":["sample-7"]}\n')
+            payload = {"schema_version": "2", "sample_ids_by_rank": {"0": ["sample-7"]}}
+            written = SAMPLE_PLAN._write_plan(output, payload)
+            self.assertEqual(json.loads(written.read_text()), payload)
             before = written.read_bytes()
             with self.assertRaises(FileExistsError):
-                SAMPLE_PLAN.write_sample_plan(written, "replacement")
+                SAMPLE_PLAN._write_plan(written, {})
             self.assertEqual(written.read_bytes(), before)
 
     def test_existing_output_is_rejected_before_native_collection(self) -> None:
@@ -358,12 +338,7 @@ print(json.dumps({
                         str(config),
                         "--output",
                         str(output),
-                        "--giga-train-root",
-                        str(root),
-                        "--giga-datasets-root",
-                        str(root),
-                        "--giga-brain-root",
-                        str(root),
+                        "--task", str(root / "owner.yaml"), "--steps", "1",
                     ]
                 )
             self.assertEqual(result, 2)
@@ -378,18 +353,13 @@ print(json.dumps({
             with (
                 patch.object(
                     SAMPLE_PLAN,
-                    "collect_sample_id",
+                    "collect_sample_plan",
                     side_effect=RuntimeError("batch failed"),
-                ),
-                patch.object(
-                    SAMPLE_PLAN,
-                    "resolve_native_roots",
-                    return_value=SAMPLE_PLAN.NativeRoots(None, None, None),
                 ),
                 redirect_stderr(io.StringIO()),
             ):
                 result = SAMPLE_PLAN.main(
-                    ["--config", str(config), "--output", str(output)]
+                    ["--config", str(config), "--output", str(output), "--task", "owner.yaml", "--steps", "1"]
                 )
             self.assertEqual(result, 2)
             self.assertFalse(output.exists())

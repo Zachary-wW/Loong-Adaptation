@@ -12,7 +12,7 @@ from typing import Callable
 
 from task import TaskError
 from task.runner import decode_json, effective_configuration
-from task.schema import canonical, fields, finite_scalar, require, validate_comparison_v2, validate_metrics
+from task.schema import canonical, fields, finite_scalar, require, validate_comparison, validate_metrics
 
 from .bindings import (DATA_FIELDS, FIXTURE, FUNCTIONAL_FIELDS, TARGET, Run, raw_identity, read_bytes,
                        subdir)
@@ -175,7 +175,7 @@ def numeric_result(contract: dict, base: dict, target: dict) -> Verdict:
 def numerics(run: Run, attempt: Attempt, evidence: Evidence, deadline: float) -> Verdict:
     contract = run.contract
     validate_metrics(contract["metrics"])
-    validate_comparison_v2(contract["comparison"], contract["metrics"])
+    validate_comparison(contract["comparison"], contract["metrics"])
     comparison = contract["comparison"]
     if comparison["target_repetitions"] > MAX_TARGET_REPETITIONS:
         return Verdict(Status.INCONCLUSIVE, "TARGET repetition count exceeds the CPU fixture limit")
@@ -226,8 +226,6 @@ OBSERVATION_CHECKS: dict[str, Callable[[Run, dict[str, bytes]], Verdict]] = {"fu
 
 
 def evaluate(run: Run, check: str, attempt: Attempt, evidence: Evidence) -> Verdict:
-    if run.contract["schema_version"] != "2":
-        return Verdict(Status.INCONCLUSIVE, "legacy v1 freeze is not supported by the CPU Judge")
     if check == "integrity":
         if run.mode == TARGET:
             try:

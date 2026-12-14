@@ -5,10 +5,10 @@ import os
 import tempfile
 from pathlib import Path
 
-from task import TaskError
+from task import SCHEMA_VERSION, TaskError
 from task.preflight import check_identities, freeze_destination, sha256_file
 from task.runner import collect, read_json, run_base
-from task.schema import SUPPORTED_VERSIONS, canonical, digest, require
+from task.schema import canonical, digest, require
 
 
 def tool_manifest():
@@ -59,6 +59,7 @@ def _sync_tree(root):
 
 
 def publish(contract, output):
+    require(contract.get("schema_version") == SCHEMA_VERSION, "unsupported task schema_version")
     output = freeze_destination(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     lock = output.parent / f".{output.name}.lock"
@@ -128,7 +129,7 @@ def verify(root, *, check_inputs=True):
         raise TaskError(f"incomplete freeze: missing freeze.sha256 in {root}") from exc
     require(expected == sha256_file(root / "freeze.json"), "freeze.json digest mismatch")
     version = record.get("schema_version")
-    require(version in SUPPORTED_VERSIONS, "unsupported frozen schema_version")
+    require(version == SCHEMA_VERSION, "unsupported frozen schema_version. Verify with the original checkout.")
     require(record.get("artifacts") == artifact_manifest(root), "frozen artifact manifest mismatch (tampering or incomplete freeze)")
     mandatory = {"task.yaml", "GOAL.md", "staged-inputs.json", "baseline/summary.json"}
     require(mandatory <= record["artifacts"].keys(), "incomplete frozen artifact set")

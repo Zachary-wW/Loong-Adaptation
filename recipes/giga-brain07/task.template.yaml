@@ -1,6 +1,5 @@
-# Historical V1 train contract shape only. This file is not a runnable task.
-# For new formal tasks follow BASE-v2.md and bind with --schema-version 2.
-schema_version: '1'
+# Output shape only. Generate a bound task with the procedure in BASE.md.
+schema_version: '2'
 task_id: giga-brain07-train
 model: giga-brain0.7
 scope: train
@@ -44,8 +43,15 @@ assets:
   config:
     path: null
     version: null
-  # Bind an owner-reviewed collector/probe if the official entrypoint needs it.
-  # Remove this optional binding only if collection is already part of BASE.
+  approved_config:
+    path: null
+    version: null
+  fast_tokenizer:
+    path: null
+    version: null
+  norm_stats:
+    path: null
+    version: null
   probe:
     path: null
     version: null
@@ -57,7 +63,7 @@ base_launch:
   env:
     CUDA_VISIBLE_DEVICES: null
   timeout_seconds: null
-  artifacts: []
+  artifacts: [checkpoint.json, native-observation.json]
 
 target_launch:
   status: pending_candidate
@@ -83,15 +89,23 @@ training:
   step_unit: global_optimizer_step
   start_step: null
   steps: null
-  gradient_capture: null
-  lr_capture: null
   sample_ids_by_rank: null
 
+metrics:
+  total_loss:
+    required: true
+    semantics: >-
+      Unrounded synchronized scalar passed to native backward for every completed
+      optimizer step on every rank
+
 comparison:
-  mode: deterministic
-  base_repetitions: 2
+  base_repetitions: null
+  target_repetitions: null
   rule:
-    kind: fp32_bits
+    kind: absolute_difference
+    metric: total_loss
+    atol: 0.01
+    inclusive: false
 
 budget:
   gpus: null

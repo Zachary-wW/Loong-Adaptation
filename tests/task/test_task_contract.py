@@ -38,7 +38,7 @@ class TaskContractTests(CliFixture):
         summary = json.loads((self.output / "baseline" / "summary.json").read_text())
         self.assertEqual(summary["base_invocations"], 2)
         self.assertEqual(summary["allocated_gpu_hours"], 0)
-        self.assertTrue(summary["determinism_confirmed"])
+        self.assertFalse(summary["determinism_confirmed"])
         self.assertEqual(len(summary["runs"]), 2)
         self.cli("verify")
 
@@ -166,11 +166,10 @@ class TaskContractTests(CliFixture):
     def test_invalid_collection_blocks_freeze(self):
         for mode, diagnostic in (("missing_step", "missing required steps"),
                                  ("duplicate_step", "duplicate BASE step/rank"),
-                                 ("missing_gradient", "gradient channels"),
+                                 ("missing_gradient", "missing required"),
                                  ("nan", "non-finite"),
                                  ("wrong_samples", "sample sequence"),
-                                 ("wrong_effective", "effective configuration"),
-                                 ("unstable", "not reproducible")):
+                                 ("wrong_effective", "effective configuration")):
             with self.subTest(mode=mode):
                 self.mode(mode)
                 self.assert_blocked(diagnostic)
@@ -287,10 +286,16 @@ class TaskContractTests(CliFixture):
         self.assert_blocked("competing or interrupted freeze lock")
         self.assertEqual(list(self.output.parent.glob(".frozen.preparing-*")), [])
 
-    def test_nondeterministic_plan_requires_calibration_and_three_runs(self):
-        self.task["comparison"] = {"mode": "nondeterministic", "base_repetitions": 3,
-                                   "rule": {"kind": "tolerance", "atol": 0.01, "rtol": 0,
-                                            "calibration": {"path": str(self.config), "version": "fixture-calibration"}}}
+    def test_archived_schema_cannot_start_base(self):
+        self.task["schema_version"] = "1"
+        self.save()
+        for command in ("preflight", "prepare"):
+            self.assert_blocked("unsupported schema_version", command)
+        self.assertFalse(self.output.parent.exists())
+
+    def test_repetitions_do_not_imply_determinism(self):
+        self.mode("unstable")
+        self.task["comparison"].update(base_repetitions=3, target_repetitions=3)
         self.task["budget"].update(max_base_runs=3, max_wall_seconds=7)
         self.save()
         self.cli()

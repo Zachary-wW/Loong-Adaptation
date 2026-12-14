@@ -21,7 +21,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from task import TaskError
+from provenance import SAMPLE_PLAN_SCHEMA_VERSION
+from task import SCHEMA_VERSION, TaskError
 from task.schema import canonical, require
 
 
@@ -121,7 +122,7 @@ def _path(value: Any) -> Path | None:
     return None
 
 
-def _asset_paths(config: Any, *, v2: bool = False) -> dict[str, str]:
+def _asset_paths(config: Any) -> dict[str, str]:
     """Read paths from the loaded native config, not from requested CLI args."""
     data = _mapping(_mapping(config, "config").get("dataloaders"), "config.dataloaders")
     train = _mapping(data.get("train"), "config.dataloaders.train")
@@ -137,15 +138,15 @@ def _asset_paths(config: Any, *, v2: bool = False) -> dict[str, str]:
     tokenizer = prompt.get("tokenizer_model_path")
     if tokenizer:
         values["tokenizer"] = str(tokenizer)
-    if v2 and prompt.get("fast_tokenizer_path"):
+    if prompt.get("fast_tokenizer_path"):
         values["fast_tokenizer"] = str(prompt["fast_tokenizer_path"])
     stats = norm.get("norm_stats_path")
     if isinstance(stats, dict):
-        if v2 and len(set(map(str, stats.values()))) != 1:
-            raise CaptureError("native V2 norm stats slots do not bind one file")
+        if len(set(map(str, stats.values()))) != 1:
+            raise CaptureError("native norm stats slots do not bind one file")
         values["norm_stats"] = str(next(iter(stats.values()))) if stats else ""
-    if v2 and (not isinstance(sources, (list, tuple)) or len(sources) != 1):
-        raise CaptureError("native V2 config must use exactly one dataset source")
+    if not isinstance(sources, (list, tuple)) or len(sources) != 1:
+        raise CaptureError("native config must use exactly one dataset source")
     model = _mapping(config.get("models"), "config.models")
     pretrained = model.get("pretrained")
     if pretrained:
@@ -161,7 +162,7 @@ def validate_config(config: Any, contract: dict[str, Any], config_path: str | Pa
                     "config.dataloaders.train")
     launch = _mapping(config.get("launch"), "config.launch")
     frozen = contract["training"]
-    v2 = contract.get("schema_version") == "2"
+    _same(contract.get("schema_version"), SCHEMA_VERSION, "task schema_version")
     gpu_ids = launch.get("gpu_ids")
     if not isinstance(gpu_ids, (list, tuple)) or len(gpu_ids) != frozen["world_size"]:
         raise CaptureError("native launch gpu_ids does not match frozen world_size")
@@ -186,31 +187,30 @@ def validate_config(config: Any, contract: dict[str, Any], config_path: str | Pa
     # GigaTrain starts at zero; a non-zero frozen start is only valid for resume,
     # which is intentionally outside this bounded BASE run.
     _same(0, frozen["start_step"], "start_step")
-    if v2:
-        launch_env = _mapping(
-            _mapping(contract.get("base_launch"), "contract.base_launch").get("env"),
-            "contract.base_launch.env",
-        )
-        raw_allocation = launch_env.get("CUDA_VISIBLE_DEVICES")
-        if raw_allocation is None and contract.get("evidence_kind") == "local_fixture":
-            # CPU fixtures deliberately remove the CUDA allocation. They still
-            # exercise the same per-rank plan and never launch a GPU.
-            allocation = observed_gpu_ids
-        else:
-            if not isinstance(raw_allocation, str) or not raw_allocation.strip():
-                raise CaptureError("contract.base_launch.env.CUDA_VISIBLE_DEVICES is required")
-            try:
-                allocation = [int(item) for item in raw_allocation.split(",")]
-            except ValueError as exc:
-                raise CaptureError("contract GPU allocation must contain integer ordinals") from exc
-        if len(allocation) != frozen["world_size"] or len(set(allocation)) != len(allocation):
-            raise CaptureError("contract GPU allocation does not match frozen world_size")
-        _same(observed_gpu_ids, allocation, "GPU ordinals")
-        _same(frozen["world_size"], len(observed_gpu_ids), "V2 world_size")
-        for name in ("start_step", "max_epochs"):
-            _same(_integer(train.get(name, 0), name), 0, name)
-        if train.get("resume", False) not in (False, None):
-            raise CaptureError("native V2 config cannot resume")
+    launch_env = _mapping(
+        _mapping(contract.get("base_launch"), "contract.base_launch").get("env"),
+        "contract.base_launch.env",
+    )
+    raw_allocation = launch_env.get("CUDA_VISIBLE_DEVICES")
+    if raw_allocation is None and contract.get("evidence_kind") == "local_fixture":
+        # CPU fixtures deliberately remove the CUDA allocation. They still
+        # exercise the same per-rank plan and never launch a GPU.
+        allocation = observed_gpu_ids
+    else:
+        if not isinstance(raw_allocation, str) or not raw_allocation.strip():
+            raise CaptureError("contract.base_launch.env.CUDA_VISIBLE_DEVICES is required")
+        try:
+            allocation = [int(item) for item in raw_allocation.split(",")]
+        except ValueError as exc:
+            raise CaptureError("contract GPU allocation must contain integer ordinals") from exc
+    if len(allocation) != frozen["world_size"] or len(set(allocation)) != len(allocation):
+        raise CaptureError("contract GPU allocation does not match frozen world_size")
+    _same(observed_gpu_ids, allocation, "GPU ordinals")
+    _same(frozen["world_size"], len(observed_gpu_ids), "world_size")
+    for name in ("start_step", "max_epochs"):
+        _same(_integer(train.get(name, 0), name), 0, name)
+    if train.get("resume", False) not in (False, None):
+        raise CaptureError("native config cannot resume")
     _same(_mapping(config.get("optimizers"), "config.optimizers").get("type"),
           frozen["optimizer"]["name"], "optimizer name")
     _same(_mapping(config.get("schedulers"), "config.schedulers").get("type"),
@@ -223,12 +223,12 @@ def validate_config(config: Any, contract: dict[str, Any], config_path: str | Pa
     for key, expected in frozen["scheduler"]["config"].items():
         if key != "name":
             _same(scheduler.get(key), expected, f"scheduler.{key}")
-    paths = _asset_paths(config, v2=v2)
+    paths = _asset_paths(config)
     paths["config"] = str(Path(config_path).resolve())
     paths["probe"] = str(Path(__file__).resolve())
     observed_assets: dict[str, dict[str, str]] = {}
     for name, binding in contract["assets"].items():
-        if v2 and name == "approved_config":
+        if name == "approved_config":
             # Provenance input, not a file the native entrypoint loads. Audit
             # it separately against the exact copy in the bound probe stage.
             approved = Path(binding["path"]).resolve()
@@ -263,20 +263,19 @@ def validate_config(config: Any, contract: dict[str, Any], config_path: str | Pa
             "scheduler": scheduler,
         },
     }
-    if v2:
-        stage = Path(config_path).resolve().parent
-        plan_path = stage / "sample-plan.json"
-        raw = plan_path.read_bytes()
-        plan = _mapping(json.loads(raw), "staged V2 sample plan")
-        _same(plan.get("schema_version"), "2", "sample plan schema_version")
-        for key in ("start_step", "steps", "sample_ids_by_rank"):
-            _same(plan.get(key), frozen[key], f"sample plan {key}")
-        approved = observed_assets.get("approved_config")
-        if approved is None:
-            raise CaptureError("native V2 requires the approved config provenance binding")
-        _same(plan.get("provenance", {}).get("config"),
-              {key: approved[key] for key in ("path", "sha256")}, "sample plan approved config provenance")
-        observed["sample_plan"] = {"path": str(plan_path), "sha256": hashlib.sha256(raw).hexdigest()}
+    stage = Path(config_path).resolve().parent
+    plan_path = stage / "sample-plan.json"
+    raw = plan_path.read_bytes()
+    plan = _mapping(json.loads(raw), "staged sample plan")
+    _same(plan.get("schema_version"), SAMPLE_PLAN_SCHEMA_VERSION, "sample plan schema_version")
+    for key in ("start_step", "steps", "sample_ids_by_rank"):
+        _same(plan.get(key), frozen[key], f"sample plan {key}")
+    approved = observed_assets.get("approved_config")
+    if approved is None:
+        raise CaptureError("native requires the approved config provenance binding")
+    _same(plan.get("provenance", {}).get("config"),
+          {key: approved[key] for key in ("path", "sha256")}, "sample plan approved config provenance")
+    observed["sample_plan"] = {"path": str(plan_path), "sha256": hashlib.sha256(raw).hexdigest()}
     return observed
 
 
@@ -294,31 +293,13 @@ def sample_identity(sample: Any) -> str:
     raise CaptureError("native transform sample has no decoded dataset identity")
 
 
-def _gradient_norm(trainer: Any) -> float:
-    total = 0.0
-    observed = 0
-    for model in getattr(trainer, "models", ()):
-        for parameter in model.parameters():
-            if not getattr(parameter, "requires_grad", True):
-                continue
-            gradient = getattr(parameter, "grad", None)
-            if gradient is None:
-                raise CaptureError("native parameter has no gradient after backward")
-            gradient = gradient.detach().float()
-            total += _finite((gradient * gradient).sum(), "gradient square")
-            observed += 1
-    if observed == 0:
-        raise CaptureError("native trainer exposed no trainable parameter gradients")
-    return math.sqrt(total)
-
-
 class Capture:
     def __init__(self, output: str | Path, contract: dict[str, Any], observed: dict[str, Any]):
+        _same(contract.get("schema_version"), SCHEMA_VERSION, "task schema_version")
         self.output = Path(output)
         self.output.mkdir(parents=True, exist_ok=True)
         self.contract = contract
         self.training = contract["training"]
-        self.v2 = contract.get("schema_version") == "2"
         self.rank = int(os.environ.get("RANK", "0"))
         self.local_rank = int(os.environ.get("LOCAL_RANK", str(self.rank)))
         self.world_size = int(os.environ.get("WORLD_SIZE", "1"))
@@ -343,7 +324,6 @@ class Capture:
         self._accelerator: Any | None = None
         self._trainer: Any | None = None
         self._configured_optimizer_lr: float | None = None
-        self._batch_samples: list[str] = []
         self._step_events: list[tuple[str, int]] = []
         self._write_samples()
 
@@ -392,21 +372,14 @@ class Capture:
             if current is None:
                 raise CaptureError(f"native {label} completed before an observed step")
             if label == "optimizer.step":
-                if not capture.v2:
-                    capture._check_optimizer_skip(owner, current)
                 if current in events:
                     raise CaptureError(f"native duplicate optimizer completion at step {current}")
-                if capture.v2 and current not in capture._pending_records:
+                if current not in capture._pending_records:
                     raise CaptureError(f"native optimizer called without backward at step {current}")
-                if not capture.v2:
-                    capture._capture_lr(current, owner, "before_optimizer_step")
                 result = original(*args, **kwargs)
-                if capture.v2:
-                    capture._check_optimizer_skip(owner, current)
+                capture._check_optimizer_skip(owner, current)
                 events.append(current)
                 capture._step_events.append(("optimizer", current))
-                if not capture.v2:
-                    capture._capture_lr(current, owner, "post_optimizer_step")
             elif label == "scheduler.step":
                 if current not in capture.optimizer_steps:
                     raise CaptureError(f"native scheduler completed before optimizer at step {current}")
@@ -431,9 +404,6 @@ class Capture:
                     raise CaptureError(f"native scheduler did not progress at step {current}")
                 events.append(current)
                 capture._step_events.append(("scheduler", current))
-                if not capture.v2:
-                    capture._capture_lr(current, owner, "post_scheduler_step")
-                    capture._publish_record(current)
                 return result
             elif label == "optimizer.zero_grad":
                 if current not in capture.scheduler_steps:
@@ -443,8 +413,7 @@ class Capture:
                 result = original(*args, **kwargs)
                 events.append(current)
                 capture._step_events.append(("zero_grad", current))
-                if capture.v2:
-                    capture._publish_record(current)
+                capture._publish_record(current)
             return result
 
         setattr(owner, name, wrapped)
@@ -453,7 +422,7 @@ class Capture:
         skipped = getattr(owner, "step_was_skipped", None)
         if skipped is None and self._accelerator is not None:
             skipped = getattr(self._accelerator, "optimizer_step_was_skipped", None)
-        if skipped is None or (self.v2 and type(skipped) is not bool):
+        if type(skipped) is not bool:
             raise CaptureError("native optimizer completion did not expose skipped-step state")
         if bool(skipped):
             raise CaptureError(f"native optimizer step {step} was skipped")
@@ -474,8 +443,7 @@ class Capture:
             "scheduler_steps": self.scheduler_steps,
             "zero_grad_steps": self.zero_grad_steps,
         }
-        if self.v2:
-            observed["sample_plan"] = self.observed.get("sample_plan")
+        observed["sample_plan"] = self.observed.get("sample_plan")
         (self.output / "native-observation.json").write_bytes(canonical(observed))
 
     def attach(self, trainer: Any) -> None:
@@ -499,10 +467,9 @@ class Capture:
         _same(precision, self.training["precision"], "runtime precision")
         self.observed["backend"].update(device=device, precision=precision)
         self._accelerator = accelerator = trainer.accelerator
-        if self.v2:
-            _same(_integer(trainer.process_index, "process_index"), self.rank, "rank")
-            if device.startswith("cuda:"):
-                _same(int(device.split(":", 1)[1]), self.local_rank, "GPU device ordinal")
+        _same(_integer(trainer.process_index, "process_index"), self.rank, "rank")
+        if device.startswith("cuda:"):
+            _same(int(device.split(":", 1)[1]), self.local_rank, "GPU device ordinal")
         configured_lr = self.training["optimizer"]["config"].get("lr")
         if configured_lr is None:
             raise CaptureError("native frozen optimizer configuration has no lr")
@@ -534,17 +501,12 @@ class Capture:
         capture = self
 
         def backward(loss: Any, *args: Any, **kwargs: Any) -> Any:
-            if capture.v2:
-                if not accelerator.sync_gradients:
-                    raise CaptureError("native V2 backward did not synchronize gradients")
-                record = capture._v2_record(trainer, loss)
-                result = original_backward(loss, *args, **kwargs)
-                capture._last_observed_step = step = record["step"]
-                capture._pending_records[step] = record
-                return result
+            if not accelerator.sync_gradients:
+                raise CaptureError("native backward did not synchronize gradients")
+            record = capture._backward_record(trainer, loss)
             result = original_backward(loss, *args, **kwargs)
-            if getattr(accelerator, "sync_gradients", True):
-                capture.observe(trainer, loss)
+            capture._last_observed_step = step = record["step"]
+            capture._pending_records[step] = record
             return result
 
         accelerator.backward = backward
@@ -590,53 +552,22 @@ class Capture:
 
     def record_batch(self, batch: Any) -> None:
         identities = self.batch_identities(batch)
-        if self.v2:
-            step = len(self.records)
-            if step >= self.training["steps"]:
-                raise CaptureError("native forward delivered an extra batch outside the V2 step window")
-            if len(self.samples) != step:
-                raise CaptureError(f"native delivered multiple forward batches for step {step}")
-            if len(identities) != 1 or not identities[0].strip():
-                raise CaptureError(f"native V2 forward step {step} must deliver one sample identity")
-            self.sample_events.append({"ordinal": step + 1, "step": step, "rank": self.rank,
-                                       "identity": identities[0]})
-        else:
-            self.sample_events.extend(
-                {"ordinal": len(self.sample_events) + i + 1, "identity": identity}
-                for i, identity in enumerate(identities)
-            )
-        self._batch_samples.extend(identities)
-        self.samples[:] = self._batch_samples
+        step = len(self.records)
+        if step >= self.training["steps"]:
+            raise CaptureError("native forward delivered an extra batch outside the step window")
+        if len(self.samples) != step:
+            raise CaptureError(f"native delivered multiple forward batches for step {step}")
+        if len(identities) != 1 or not identities[0].strip():
+            raise CaptureError(f"native forward step {step} must deliver one sample identity")
+        self.sample_events.append({"ordinal": step + 1, "step": step, "rank": self.rank,
+                                   "identity": identities[0]})
+        self.samples.extend(identities)
         self._write_samples()
-
-    def _capture_lr(self, step: int, owner: Any, position: str) -> None:
-        if self.training["lr_capture"] != position:
-            return
-        if step not in self._pending_records:
-            raise CaptureError(f"native LR captured before metric record at step {step}")
-        if position in ("before_optimizer_step", "post_optimizer_step"):
-            optimizer = owner
-        else:
-            scheduler = getattr(owner, "scheduler", None)
-            optimizer = getattr(scheduler, "optimizer", None)
-            if optimizer is None:
-                optimizer = getattr(owner, "optimizer", None)
-        groups = getattr(optimizer, "param_groups", None)
-        if not groups:
-            raise CaptureError(f"native {position} LR source is unavailable")
-        values = []
-        for index, group in enumerate(groups):
-            if not isinstance(group, dict) or "lr" not in group:
-                raise CaptureError(f"native {position} LR is missing for param group {index}")
-            values.append(_finite(group["lr"], "lr"))
-        self._pending_records[step]["lr"] = values[0]
 
     def _publish_record(self, step: int) -> None:
         record = self._pending_records.pop(step, None)
         if record is None:
-            raise CaptureError(f"native metric record missing at scheduler completion {step}")
-        if not self.v2 and record.get("lr") is None:
-            raise CaptureError(f"native LR capture position {self.training['lr_capture']} was not observed")
+            raise CaptureError(f"native metric record missing at zero_grad completion {step}")
         with (self.output / "metrics.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
         self.records.append(record)
@@ -651,38 +582,19 @@ class Capture:
             raise CaptureError(f"native observed duplicate step {step}")
         return step
 
-    def _v2_record(self, trainer: Any, loss: Any) -> dict[str, Any]:
+    def _backward_record(self, trainer: Any, loss: Any) -> dict[str, Any]:
         step = self._window_step(trainer)
         if step != len(self.records):
-            raise CaptureError(f"native V2 backward step {step} is out of order; expected {len(self.records)}")
+            raise CaptureError(f"native backward step {step} is out of order; expected {len(self.records)}")
         if step in self._pending_records:
             raise CaptureError(f"native duplicate pending step {step}")
         if len(self.samples) != step + 1:
-            raise CaptureError(f"native V2 backward needs exactly one delivered forward batch at step {step}")
+            raise CaptureError(f"native backward needs exactly one delivered forward batch at step {step}")
         expected = self.training["sample_ids_by_rank"][str(self.rank)][step]
         if self.samples[step] != expected:
             raise CaptureError(f"native sample differs from frozen plan at step {step}: "
                                f"observed {self.samples[step]!r}, expected {expected!r}")
         return {"step": step, "rank": self.rank, "metrics": {"total_loss": _raw_loss(loss)}}
-
-    def observe(self, trainer: Any, loss: Any) -> None:
-        step = self._window_step(trainer)
-        start = self.training["start_step"]
-        self._last_observed_step = step
-        expected_count = (step - start + 1) * self.training["micro_batch_size"] * self.training["gradient_accumulation_steps"]
-        if len(self.samples) != expected_count:
-            raise CaptureError("native backward did not consume the exact cumulative sample count")
-        if step in self._pending_records:
-            raise CaptureError(f"native duplicate pending step {step}")
-        record = {
-            "step": step,
-            "rank": int(getattr(trainer, "process_index", 0)),
-            "loss": _finite(loss.detach().float().mean(), "loss"),
-            "grad_norm": _gradient_norm(trainer),
-            "lr": None,
-            "gradients": {"post_sync_pre_clip": _gradient_norm(trainer)},
-        }
-        self._pending_records[step] = record
 
     def finalize(self) -> None:
         expected = self.training["sample_ids_by_rank"][str(self.rank)]

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from task import TaskError, freeze
+from task import SCHEMA_VERSION, TaskError, freeze
 from task.gpu_sandbox import GpuSandbox
 from task.preflight import fingerprint, overlaps, sha256_file
 from task.runner import check_gpu_launch, decode_json
@@ -311,8 +311,8 @@ def target(frozen_path: Path, binding_path: Path, output_path: Path) -> dict:
     contract = _read_json(frozen / "task.yaml", "frozen contract")
     require(contract["evidence_kind"] == "official_base",
             "formal TARGET execution requires evidence_kind: official_base")
-    require(contract["schema_version"] == "2",
-            "formal TARGET execution requires a version 2 frozen contract")
+    require(contract["schema_version"] == SCHEMA_VERSION,
+            "formal TARGET execution requires the current frozen contract")
     require(contract["budget"]["gpus"] > 0,
             "formal TARGET execution requires a positive GPU allocation")
     binding = load_binding(binding_path, frozen=frozen, contract=contract)
