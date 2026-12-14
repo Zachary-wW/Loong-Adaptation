@@ -32,7 +32,7 @@ For a frozen training task:
    runs, use the task-bound entry points and budget. Write diagnostic output
    outside the frozen inputs and the Judge store.
 3. Use the [rules](#the-three-rules) to choose diagnostics, not to set the
-   acceptance policy. Treat upstream commands as examples, not as ModelAdapter
+   acceptance policy. Treat upstream commands as examples, not as Loong-Adaptation
    entry points. Use only diagnostics compatible with the frozen task.
 
 ## Golden rules
@@ -134,7 +134,7 @@ Apply in order. Each has a detailed playbook in `rules/`.
    observations through the trusted handoff.
    Runtime snapshots the candidate. The [Judge](../../judge/README.md) reads
    that snapshot to decide the required checks. Do not publish receipts yourself.
-3. When the required Functional and Data checks pass, hand off the current
+3. When Functional, Data and Integrity pass for the current candidate, hand off the current
    candidate and its results to [precision-alignment](../precision-alignment/SKILL.md).
    Do not reuse results from another candidate. If the runtime cannot perform
    a check, report the blocker.

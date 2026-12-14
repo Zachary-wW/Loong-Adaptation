@@ -1,4 +1,4 @@
-"""Replay ModelAdapter evidence into a portable delivery directory."""
+"""Replay Loong-Adaptation evidence into a portable delivery directory."""
 
 from .service import replay
 

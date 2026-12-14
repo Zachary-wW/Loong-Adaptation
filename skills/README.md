@@ -14,7 +14,9 @@ The three LoongForge skills were copied on 2026-12-11 from:
 https://github.com/Zachary-wW/add-embodied-model/tree/16270e6bbea29d967740cbb2303b213e5a7201f7/plugins/add-embodied-model/skills
 ```
 
-The copied tree contains each skill's `SKILL.md`, `rules/`, `tools/`, and support files.
+These are upstream source references. Loong-Adaptation maintains local changes. Both training skills have `rules/` and `tools/` alongside `SKILL.md`. The Eval skill consists of `SKILL.md` and documents a separate LoongForge integration. The current training Workflow runs only the adaptation and precision skills.
+
+For frozen training tasks the [acceptance protocol](../docs/contracts.md) and the frozen task define allowed runs and required checks. Tool examples are diagnostics. Check framework paths and options against the actual LoongForge checkout.
 
 ## Codex discovery
 

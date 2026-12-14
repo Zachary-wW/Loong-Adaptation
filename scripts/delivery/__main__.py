@@ -23,7 +23,7 @@ def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(
         prog="python3 -m scripts.delivery",
         description=(
-            "Validate archived ModelAdapter evidence and publish a portable delivery. "
+            "Validate archived Loong-Adaptation evidence and publish a portable delivery. "
             "Bundle code is never imported or executed."
         ),
     )

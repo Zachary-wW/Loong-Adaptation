@@ -5,14 +5,14 @@ import unittest
 from goal.workflow.spec import compile_spec
 
 
-def binding(kind="local_fixture", launcher="/srv/modeladapter/candidate-launcher"):
+def binding(kind="local_fixture", launcher="/srv/loong-adaptation/candidate-launcher"):
     value = {
-        "root": "/srv/modeladapter/judge",
+        "root": "/srv/loong-adaptation/judge",
         "run_id": "test-01",
-        "run_dir": "/srv/modeladapter/judge/runs/test-01",
-        "frozen": "/srv/modeladapter/frozen/test-01",
+        "run_dir": "/srv/loong-adaptation/judge/runs/test-01",
+        "frozen": "/srv/loong-adaptation/frozen/test-01",
         "python": "/usr/bin/python3",
-        "entry": "/srv/modeladapter/source/goal/workflow/__main__.py",
+        "entry": "/srv/loong-adaptation/source/goal/workflow/__main__.py",
         "wall_ms": 1000,
         "engine": "codex",
         "checks": ["functional", "data", "numerics"],
@@ -30,7 +30,7 @@ class SpecTests(unittest.TestCase):
         goals = [node for node in spec["nodes"] if node["kind"] == "goal"]
         self.assertEqual([node["id"] for node in goals],
                          ["adaptation-goal", "precision-goal"])
-        self.assertTrue(all(node["launcher"] == ["/srv/modeladapter/candidate-launcher"]
+        self.assertTrue(all(node["launcher"] == ["/srv/loong-adaptation/candidate-launcher"]
                             for node in goals))
 
     def test_fixture_goals_do_not_claim_formal_launcher(self):

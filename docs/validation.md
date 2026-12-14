@@ -1,6 +1,6 @@
 # 验证与证据
 
-ModelAdapter-Agent 把“检查通过”和“可以运行”分开记录。源码构建成功、CPU 夹具通过、Agent 报告完成或 Workflow 结束，都不能单独构成正式验收。
+Loong-Adaptation 把“检查通过”和“可以运行”分开记录。源码构建成功、CPU 夹具通过、Agent 报告完成或 Workflow 结束，都不能单独构成正式验收。
 
 ## 证据等级
 
@@ -13,13 +13,15 @@ ModelAdapter-Agent 把“检查通过”和“可以运行”分开记录。源�
 
 `local_fixture` 的每份回执都带 `formal_acceptance: false`。只有 `official_target` 的最终回执可以带 `formal_acceptance: true`。
 
-## 检查顺序
+## Workflow 检查顺序
 
 ```text
-Functional -> Data -> Numerics -> Integrity -> Final Contract
+适配阶段    Functional → Data → Integrity
+精度阶段    Functional → Data → Numerics → Integrity
+最终验收    Final Contract
 ```
 
-完整性可以在最终验收时再次运行。业务检查与完整性检查关注不同事实，不能用一份汇总日志替代。
+同一候选仍有效的回执可以复用。候选变化后重新检查。最终验收会重放当前检查回执并复核正式 TARGET 证据。
 
 ## Functional
 
@@ -37,7 +39,7 @@ Functional -> Data -> Numerics -> Integrity -> Final Contract
 
 检查实际 optimizer step、rank、指标覆盖和比较规则。每个必选指标必须恰好出现一次，值为有限数，并且所有要求的 BASE/TARGET 次数都有记录。
 
-比较使用冻结的绝对差规则和 `inclusive` 标志。Judge 不用步号交集、平均值或 stdout 舍入结果补齐缺失位置。没有可比证据时返回 `INCONCLUSIVE` 或 `NOT_RUN`。
+Task v2 只对 `comparison.rule.metric` 指定的必选指标应用绝对差规则和 `inclusive` 标志。每个位置比较所有 BASE 与 TARGET 重复的组合。Judge 不用步号交集、平均值或 stdout 舍入结果补齐缺失位置。没有可比证据时返回 `INCONCLUSIVE` 或 `NOT_RUN`。
 
 ## Integrity
 
@@ -69,7 +71,7 @@ Judge 回执位于受保护目录：
 receipts/<candidate_id>/<check_id>/<attempt_id>/receipt.json
 ```
 
-回执正文记录任务、运行、候选、freeze、环境、Judge、检查、attempt、原始文件摘要和判定。stdout 只用于诊断，不授权验收。
+回执正文绑定任务、运行、候选、freeze、环境、Judge、检查、attempt 和判定。正式 TARGET 原始文件的摘要由受保护的 `target-record.json` 记录。stdout 只用于诊断，不授权验收。
 
 | 状态 | 退出码 | 含义 |
 | --- | ---: | --- |

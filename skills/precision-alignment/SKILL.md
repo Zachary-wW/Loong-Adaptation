@@ -26,7 +26,7 @@ description: >-
 
 The rules and tools below are diagnostic references. Their examples of bitwise
 agreement, noise bands, capture points, and extra runs do not set acceptance
-criteria. Treat upstream commands as examples, not as ModelAdapter entry
+criteria. Treat upstream commands as examples, not as Loong-Adaptation entry
 points. Use only the probes that are relevant and authorized by the task.
 
 ## Golden rules

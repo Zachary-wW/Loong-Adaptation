@@ -31,7 +31,7 @@ def artifact_manifest(root):
 
 
 def goal(contract, contract_digest):
-    return ("# Frozen ModelAdapter task\n\n"
+    return ("# Frozen Loong-Adaptation task\n\n"
             f"Task: {contract['task_id']}\nModel: {contract['model']}\nScope: {contract['scope']}\n"
             f"Contract SHA-256: {contract_digest}\nEvidence kind: {contract['evidence_kind']}\n\n"
             "Implement the authorized TARGET adaptation and precision alignment. Success requires "

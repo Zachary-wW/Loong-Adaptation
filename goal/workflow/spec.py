@@ -89,6 +89,6 @@ def compile_spec(binding):
     nodes.append({"id": "blocked", "kind": "verifier", "cwd": binding["run_dir"],
                   "contract": contract("blocked", [("blocked", "blocked")])})
     nodes.append({"id": "final", "kind": "verifier", "cwd": binding["run_dir"], "contract": "run"})
-    return {"name": "modeladapter-" + run, "nodes": nodes,
+    return {"name": "loong-adaptation-" + run, "nodes": nodes,
             "maxNodeVisits": max(8, binding["repair_limit"] + len(binding["checks"]) + 3),
             "contract": contract("final", [("accept", FINAL)])}

@@ -297,7 +297,7 @@ class TargetFixture(CliFixture):
         # This container's /tmp is mode 0777 without the sticky bit, so use
         # the conventional sticky /var/tmp for the stub itself.
         protected = Path(tempfile.mkdtemp(
-            prefix="modeladapter-bwrap-", dir="/var/tmp")).resolve()
+            prefix="loong-adaptation-bwrap-", dir="/var/tmp")).resolve()
         self.addCleanup(shutil.rmtree, protected, True)
         stub = protected / "bwrap"
         self.write_exec(stub, f'#!/bin/dash\nexec "{sys.executable}" "{helper}" "$@"\n')

@@ -58,7 +58,7 @@ def _revalidate_inspection(inspection: dict) -> list[Path]:
     require(inspection.get("schema_version") == SCHEMA_VERSION,
             f"unsupported inspection schema_version: {inspection.get('schema_version')!r}")
     require(inspection.get("kind") == "model_adapter_inspection",
-            "not an ModelAdapter inspection artifact")
+            "expected a Loong-Adaptation inspection artifact")
     source = inspection.get("input")
     require(isinstance(source, dict), "inspection.input is missing")
     source_path = absolute_path(source.get("path"), Path("/"), "inspection.input.path")

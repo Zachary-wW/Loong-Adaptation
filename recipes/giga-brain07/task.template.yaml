@@ -1,5 +1,5 @@
-# Reference for the generated train contract. This file is not a runnable task.
-# Use README.md to create the V3.1 input and generate a bound contract.
+# Historical V1 train contract shape only. This file is not a runnable task.
+# For new formal tasks follow BASE-v2.md and bind with --schema-version 2.
 schema_version: '1'
 task_id: giga-brain07-train
 model: giga-brain0.7

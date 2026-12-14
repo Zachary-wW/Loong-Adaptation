@@ -21,7 +21,7 @@
 - 候选只在授权路径内修改，BASE、冻结记录、Judge、凭据和共享资产保持只读。
 - Functional 确认 Registry、typed schema、Dataset、Model 和 Trainer 来自真实构建路径。
 - Data 确认实际 Builder、Sampler、样本 ID、顺序和 rank 分片与冻结契约一致。
-- Numerics 使用同一训练窗口和冻结比较规则，所有必选指标在容差内。
+- Numerics 要求所有必选指标覆盖完整训练窗口，冻结规则选中的指标在每个 step、rank 和每对 BASE/TARGET 重复间均满足容差。
 - Integrity 确认冻结输入、候选快照、作业记录和原始产物没有被替换。
 - Final Contract 接受的是同一候选的当前完整回执。
 - 正式结论绑定受保护 `official_target` 证据、当前 GPU 环境和当前源码树。
@@ -32,12 +32,11 @@
 
 | Gate | 检查 | 失败处理 |
 | --- | --- | --- |
-| 适配 | 入口、Dataset、Sampler、Model、Trainer、样本和分片 | 可修复 Functional/Data FAIL 回到 `model-adaptation` |
-| 精度 | 输入、RNG、Forward/Loss、Backward/Optimizer、指标 | 仅可比较的 Numerics FAIL 回到 `precision-alignment` |
-| 完整性 | 摘要、候选、attempt、作业和受保护产物 | 阻塞，先核对事实和权限 |
+| 适配 | 入口、Dataset、Sampler、Model、Trainer、样本、分片和 Integrity | 可修复 Functional/Data FAIL 回到 `model-adaptation` |
+| 精度 | Functional、Data、Numerics 和 Integrity | Functional/Data 回归失败返回适配，只有 Numerics 失败时返回精度 |
 | Final | 当前候选的全部必选回执和运行级 Contract | 缺项、旧候选、错误回执或跳过均拒绝 |
 
-修复后的候选获得新的快照、attempt 和回执。旧 PASS 不继承，预算由冻结契约限制。
+两个阶段遇到 Integrity 错误、缺失证据或非 FAIL 的异常判定时均阻塞。修复后的候选获得新的快照、attempt 和回执。旧 PASS 不继承，预算由冻结契约限制。
 
 ## 停止条件
 
@@ -50,7 +49,7 @@
 - 比较指标没有定义、低于所需样本覆盖或出现重复、冲突记录。
 - 当前结果只能由 CPU 夹具、模拟 GPU 或历史回执支撑。
 
-遇到瞬时基础设施错误时，只按契约允许的次数进行新 attempt。其他失败交给任务所有者决定，不通过放宽门槛换取 PASS。
+当前 Workflow 遇到 ERROR 会阻塞。开始新尝试前须核对失败原因、清理状态和剩余预算。其他失败交给任务所有者决定，不通过放宽门槛换取 PASS。
 
 ## 真实案例的解释
 

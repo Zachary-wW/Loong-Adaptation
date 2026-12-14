@@ -46,7 +46,7 @@ for step in range(args.start_step, args.start_step + args.steps):
 
 class FormulationTest(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="modeladapter-formulation-")
+        self.temporary = tempfile.TemporaryDirectory(prefix="loong-adaptation-formulation-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
         self.base = self.root / "base"

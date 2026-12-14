@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collect formal TARGET evidence for the frozen GigaBrain 0.7 A2D task.
 
-The Task wrapper runs this file inside its one-GPU bubblewrap sandbox:
+The Task wrapper runs this file inside its bubblewrap sandbox on the bound GPU allocation:
 
     python -I -B /inputs/collector.py \
         --snapshot /inputs/snapshot \
@@ -13,7 +13,7 @@ The Task wrapper runs this file inside its one-GPU bubblewrap sandbox:
 This collector is deliberately self-contained.  At module scope it imports
 only the standard library; the candidate's LoongForge/torch modules are
 imported lazily inside the individual checks.  It never imports ``task``,
-``judge`` or ModelAdapter packages, and it writes only the artifacts owned by
+``judge`` or Loong-Adaptation packages, and it writes only the artifacts owned by
 the collector (the Task wrapper writes ``invocation.json`` itself).
 """
 

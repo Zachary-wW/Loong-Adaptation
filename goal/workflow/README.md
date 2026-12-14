@@ -49,7 +49,7 @@ Use Clawo 8.6.0, Node.js 22, a configured Codex engine, and the Python dependenc
      --frozen "$run/input/frozen" --config "$run/workflow.json"
    ```
 
-4. Use Clawo for lifecycle commands. Check ModelAdapter's `status` to confirm that Clawo's verdict still matches the editable candidate and the active Judge receipts. A terminal success requires `accepted: true`; it still reports `formal_acceptance: false`.
+4. Use Clawo for lifecycle commands. Check Loong-Adaptation's `status` to confirm that Clawo's verdict still matches the editable candidate and the active Judge receipts. A terminal success requires `accepted: true`; it still reports `formal_acceptance: false`.
 
    ```sh
    export CLAWO_AUTH_TOKEN=$(cat "$run/token")
@@ -65,7 +65,7 @@ The Runtime snapshots the candidate after each completed Goal. It rejects change
 
 ## Run the native CPU Goal
 
-This example follows [ResearchBoost-Agent's native Goal pattern](https://github.com/DAGroup-PKU/ResearchBoost-Agent/blob/f55512babed53dbe80f81c76eebcbf94b439b44a/goal/clawo/run.sh). ModelAdapter prepares a frozen task, an objective, and a Judge command contract. `clawo goal` owns agent execution, verification, and repair. Clawo also owns the run record and lifecycle commands. This path does not use ModelAdapter's staged Workflow CLI or a scheduler.
+This example follows [ResearchBoost-Agent's native Goal pattern](https://github.com/DAGroup-PKU/ResearchBoost-Agent/blob/f55512babed53dbe80f81c76eebcbf94b439b44a/goal/clawo/run.sh). Loong-Adaptation prepares a frozen task, an objective, and a Judge command contract. `clawo goal` owns agent execution, verification, and repair. Clawo also owns the run record and lifecycle commands. This path does not use Loong-Adaptation's staged Workflow CLI or a scheduler.
 
 Use Clawo 8.6.0, Node.js 22, the Python requirements for this repository, and a configured Agent engine. A real Codex Goal reads `BRIEF.md` and edits the fixture candidate before Clawo invokes the Judge. The example does not exercise the domain Skills. It runs only trusted, zero-GPU fixtures under the local user. The workspace sandbox is not a production trust boundary.
 
@@ -109,7 +109,7 @@ python3 -m goal.workflow status --root "$judge_root" --run-id cpu-01
 python3 -m goal.workflow resume --root "$judge_root" --run-id cpu-01
 ```
 
-The CPU example above requires a verified `train` freeze marked `local_fixture` with zero GPUs. Use a v2 freeze to exercise Numerics. Keep the repository, freeze, private Judge root, and Clawo store outside the editable candidate directory.
+The CPU example above requires a verified `train` freeze marked `local_fixture` with zero GPUs. Use a v2 freeze for a passing run. Judge reports legacy v1 checks as `INCONCLUSIVE`. Keep the repository, freeze, private Judge root, and Clawo store outside the editable candidate directory.
 
 The staged CLI accepts either the CPU `local_fixture` path above or a managed `official_target` Workflow that is backed by an explicit, externally provisioned TARGET bridge. A configuration label or isolation metadata does not authorize a formal result. The Task `target` command must publish protected evidence, Judge must replay it, and the operator must provide and qualify the Linux identities, filesystem boundaries, GPU allocation, and cleanup described below. This checkout contains a runnable adapter, but macOS and CPU fixtures do not establish that those production properties hold.
 
@@ -137,9 +137,9 @@ The Workflow config uses the same `clawo_url`, `token_file`, `collector`, and `e
 ```json
 {
   "clawo_url": "http://127.0.0.1:40155",
-  "token_file": "/srv/modeladapter/secrets/clawo-token",
+  "token_file": "/srv/loong-adaptation/secrets/clawo-token",
   "collector": {
-    "path": "/srv/modeladapter/source/collector.py",
+    "path": "/srv/loong-adaptation/source/collector.py",
     "timeout_seconds": 60
   },
   "expected": {
@@ -154,22 +154,22 @@ The Workflow config uses the same `clawo_url`, `token_file`, `collector`, and `e
   "target_bridge": {
     "transport": "stdio",
     "argv": [
-      "/srv/modeladapter/bin/target-bridge",
-      "--state", "/srv/modeladapter/target-state",
-      "--template", "/srv/modeladapter/target-template.json"
+      "/srv/loong-adaptation/bin/target-bridge",
+      "--state", "/srv/loong-adaptation/target-state",
+      "--template", "/srv/loong-adaptation/target-template.json"
     ],
     "files": [
-      "/srv/modeladapter/source/goal/workflow/provisioning/target_bridge.py",
-      "/srv/modeladapter/target-template.json"
+      "/srv/loong-adaptation/source/goal/workflow/provisioning/target_bridge.py",
+      "/srv/loong-adaptation/target-template.json"
     ],
-    "provisioning": "/srv/modeladapter/execution.json",
-    "evidence_root": "/srv/modeladapter/judge-evidence",
+    "provisioning": "/srv/loong-adaptation/execution.json",
+    "evidence_root": "/srv/loong-adaptation/judge-evidence",
     "timeout_seconds": 60
   }
 }
 ```
 
-`/srv/modeladapter/bin/target-bridge` must be the deployment's fixed launch-role entry point. It must start `goal.workflow.provisioning.target_bridge` with the repository's trusted Python while the process already has the provisioned launch identity. The adapter itself does not change users. `execution.json` is the strict role manifest consumed by `goal.workflow.provisioning.execution.load_manifest`; Workflow freezes the manifest, absolute candidate launcher path, and launcher digest. The adapter also calls `check_readiness(..., process_role: "launch")` before every query or submit.
+`/srv/loong-adaptation/bin/target-bridge` must be the deployment's fixed launch-role entry point. It must start `goal.workflow.provisioning.target_bridge` with the repository's trusted Python while the process already has the provisioned launch identity. The adapter itself does not change users. `execution.json` is the strict role manifest consumed by `goal.workflow.provisioning.execution.load_manifest`; Workflow freezes the manifest, absolute candidate launcher path, and launcher digest. The adapter also calls `check_readiness(..., process_role: "launch")` before every query or submit.
 
 The TARGET template has this shape:
 
@@ -177,13 +177,13 @@ The TARGET template has this shape:
 {
   "schema_version": "1",
   "isolation": "externally-provisioned-linux-v1",
-  "repository": "/srv/modeladapter/source",
-  "python": "/srv/modeladapter/venv/bin/python",
+  "repository": "/srv/loong-adaptation/source",
+  "python": "/srv/loong-adaptation/venv/bin/python",
   "env": {
     "PATH": "/usr/bin:/bin",
     "PYTHONNOUSERSITE": "1",
     "PYTHONDONTWRITEBYTECODE": "1",
-    "MODELADAPTER_PYTHON": "/srv/modeladapter/venv/bin/python"
+    "MODELADAPTER_PYTHON": "/srv/loong-adaptation/venv/bin/python"
   },
   "sandbox": {
     "path": "/usr/bin/bwrap",
@@ -194,13 +194,13 @@ The TARGET template has this shape:
     "selected_uuids": ["GPU-example-0", "GPU-example-1"],
     "min_free_memory_mib": 4096
   },
-  "evidence_root": "/srv/modeladapter/launch-evidence",
+  "evidence_root": "/srv/loong-adaptation/launch-evidence",
   "allowed_roots": {
-    "candidate": ["/srv/modeladapter/target-state"],
-    "collector": ["/srv/modeladapter/source"],
-    "frozen": ["/srv/modeladapter/frozen"]
+    "candidate": ["/srv/loong-adaptation/target-state"],
+    "collector": ["/srv/loong-adaptation/source"],
+    "frozen": ["/srv/loong-adaptation/frozen"]
   },
-  "provisioning": "/srv/modeladapter/execution.json"
+  "provisioning": "/srv/loong-adaptation/execution.json"
 }
 ```
 
@@ -220,14 +220,14 @@ Before spawning a detached supervisor, the adapter persists the request, binding
 Start the run with:
 
 ```sh
-python3 -B -m goal.workflow start --root /srv/modeladapter/judge \
-  --run-id gpu-01 --frozen /srv/modeladapter/frozen/task-01 \
-  --config /srv/modeladapter/workflow.json
+python3 -B -m goal.workflow start --root /srv/loong-adaptation/judge \
+  --run-id gpu-01 --frozen /srv/loong-adaptation/frozen/task-01 \
+  --config /srv/loong-adaptation/workflow.json
 ```
 
 `start` records the initial protected snapshot digest in `run.json.baseline_snapshot_digest` before submitting the Workflow. Retain `snapshots/c-<baseline_snapshot_digest>/` for [delivery](../../scripts/delivery/README.md). GPU allocation can begin when Clawo dispatches a verifier. The compiled spec puts the frozen absolute provisioning launcher on both the adaptation and precision Goal nodes, so a formal run cannot silently fall back to same-user Goal execution. The first dispatched adaptation verifier captures the Goal's candidate, asks the bridge to query by the immutable run/candidate/TARGET key, and submits only after an authoritative `absent`. Later verifiers reuse the bound protected record. A Numerics-only failure routes to the Precision Skill; its new candidate gets a new key and immutable evidence directory. `status` and `resume` reconcile Clawo and local records without submitting a TARGET job. If no target has been bound yet, they return an unbound handoff with `accepted: false` and `formal_acceptance: false`.
 
-The request budget carries the frozen GPU and wall maxima plus the remaining cumulative allowance from all submitted or known TARGET jobs. Workflow rejects lower counters, status regressions, cleanup revocation, a known job that turns absent, a job that fails or remains unclean, and an over-budget reply. A restart reopens the same request, queries the existing job, and does not submit it again.
+This ledger accounts for TARGET jobs in this Workflow. Operators must account separately for BASE, diagnostics and any other allocations against the approved total. The request budget carries the frozen GPU and wall maxima plus the remaining cumulative allowance from all submitted or known TARGET jobs. Workflow rejects lower counters, status regressions, cleanup revocation, a known job that turns absent, a job that fails or remains unclean, and an over-budget reply. A restart reopens the same request, queries the existing job, and does not submit it again.
 
 A successful status reply alone cannot authorize a verdict. On success it reads `target-record.json`, verifies the candidate relation, and calls `judge.target.load` against the frozen task, candidate snapshot, collector, sandbox, GPU guard, artifacts, and invocations before binding `run.json["target"]`. Only then does the Judge CLI evaluate checks in `official_target` mode. The terminal handoff copies `formal_acceptance` from the current Final Judge receipt. A successful terminal result requires Clawo `completed`/`verified`, a passing Final Contract, that Final receipt, and all replayed checks.
 
@@ -237,13 +237,13 @@ Workflow always invokes `python -s -B -m judge` from the trusted repository with
 
 An authenticated `FAIL` from Functional or Data can route to Adaptation. A Numerics-only `FAIL` can route to Precision. Each repair spends one unit of `max_repair_rounds`. The CPU Judge does not mark errors as transient, so Workflow does not retry failed checks automatically. `ERROR`, `INCONCLUSIVE`, `NOT_RUN`, expired and missing receipts block. The run-level verifier calls `accept` only after the Precision Gate passes for the active candidate and attempts. For a terminal run, Workflow replays all required Judge receipts and the Final receipt under `.runtime.lock`. `accepted: true` also requires Clawo `completed`, `verified`, and a passing `runContractVerdict` with matching evidence. The attempt and receipt expiry rules still apply to terminal status.
 
-The scheduler receives `query --key KEY` or `submit --key KEY`. Workflow persists the key before submission. The key binds the run, candidate, check, active attempt, and TARGET side. A successful reply echoes `key` and returns `result: "found"` with `job_id`, `status`, and `cleaned`. Only a definitive `result: "absent"` permits submission. The adapter must provide authoritative lookup and idempotent submission by key. A scheduled check needs a successful, cleaned fixture job. Workflow links its key and ID to the receipt reference and Clawo evidence in `attempts.json`. Judge receipts keep `job_ids: []`. The scheduler fixture does not launch the Judge collector.
+For the per-check scheduler fixture, the scheduler receives `query --key KEY` or `submit --key KEY`. Workflow persists the key before submission. The key binds the run, candidate, check, active attempt, and TARGET side. A successful reply echoes `key` and returns `result: "found"` with `job_id`, `status`, and `cleaned`. Only a definitive `result: "absent"` permits submission. The adapter must provide authoritative lookup and idempotent submission by key. A scheduled check needs a successful, cleaned fixture job. Workflow links its key and ID to the receipt reference and Clawo evidence in `attempts.json`. Judge receipts keep `job_ids: []`. The scheduler fixture does not launch the Judge collector.
 
 Workflow takes `workflow.lock` before `.runtime.lock` and releases `.runtime.lock` before starting a scheduler or Judge subprocess. The ledger records scheduler state, receipt references, and evidence links. Only `run.json` records current candidate and active attempts. Only Judge publishes receipt bodies.
 
 ## Prerequisites for an isolated Docker run
 
-The runtime maintainer must provide the following before a formal path can be integrated and tested:
+A formal deployment requires these operator-provided resources:
 
 - Distinct preauthorized non-root identities and private directories for the candidate, launch service, collector, and Judge. Use the deployment's UID and GID values. Keep directory ancestors and launcher dependencies under operator control.
 - An operator-managed candidate launcher for the actual Clawo Goal, with an isolated workspace and the delivered Skill. It must enforce the candidate identity and confinement, drop trusted credentials and inherited file descriptors, and deny access to trusted control endpoints and evidence stores.

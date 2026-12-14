@@ -1,1 +1,1 @@
-"""Trusted Clawo integration for frozen ModelAdapter tasks."""
+"""Trusted Clawo integration for frozen Loong-Adaptation tasks."""

@@ -6,7 +6,7 @@ For the procedure and container inputs, see the [GigaBrain 0.7 runbook](../recip
 `preflight` performs the same validation without training or output writes. `verify --frozen RUN` checks a published freeze and its live input identities.
 `scripts/run.sh target --frozen RUN --binding BINDING --output NEW_EVIDENCE` runs the trusted TARGET collector on the bound GPU allocation and publishes protected `official_target` evidence.
 Success exits 0. Invalid, unbound, failed, incomplete, or changed inputs exit 2 with `BLOCKED` on stderr.
-Workflow commands live in `../goal/workflow/`; this CLI only prepares and verifies tasks.
+Use [Workflow](../goal/workflow/README.md) for orchestration. Task owns preflight, BASE preparation, freeze verification and TARGET collection.
 
 The CLI requires Python 3.10 or newer and the dependencies in `requirements.txt`.
 Local task fixtures require `evidence_kind: local_fixture` and `--allow-fixture`.
@@ -123,7 +123,7 @@ Artifact paths must be relative and cannot replace runner-owned logs or invocati
 
 The runner saves stdout, stderr, argv, cwd, selected environment, exit status, elapsed time, and allocation time for every attempt.
 For GPU attempts, `task.runner.check_gpu_launch(gpu_inventory, min_free_memory_mib, attempt)` writes `gpu-guard.json` before launch, including when admission fails. It records UTC time, selectors, UUIDs, used/free/total memory in MiB, utilization, and compute processes. It blocks changed mappings, selected devices with compute processes or nonzero utilization, and devices below the frozen free-memory floor. Used memory alone does not block launch.
-The later TARGET launcher can call the same function with its own resolved device mapping and the frozen memory floor, then use that same mapping to launch. Preserve the snapshot with both sides' timing results. `performance_may_be_affected` marks observed memory use or compute activity on visible GPUs. The flag does not assign a cause or prove that the load continued during the run. A clear snapshot does not reserve a GPU or prove exclusive access.
+Task also calls this guard for TARGET with the bound device mapping and frozen memory floor. Preserve the snapshot with both sides' timing results. `performance_may_be_affected` marks observed memory use or compute activity on visible GPUs. The flag does not assign a cause or prove that the load continued during the run. A clear snapshot does not reserve a GPU or prove exclusive access.
 A failed or timed-out process does not publish a freeze. Timeout kills and waits for the process group.
 A process that leaves descendants running is also rejected and its process group is killed.
 There are no automatic BASE retries. The declared repetitions are the exact successful-run plan.
@@ -143,7 +143,7 @@ This prevents a recovery command from silently rerunning BASE after an ambiguous
 
 `staged-inputs.json` records the expanded stages, checks, and TARGET constraint.
 Verify requires the same schema version in `task.yaml`, `freeze.json`, `staged-inputs.json`, and `baseline/summary.json`. It also requires an exact preparation tool digest match. Verify an older freeze with the exact tool revision that produced it. Do not rewrite historical freezes.
-Judge receipts live in `../judge/`. Workflow generation lives in `../goal/workflow/`.
+Judge writes receipts under `<judge_root>/runs/<run_id>/receipts/`. See the [Judge reference](../judge/README.md) and [Workflow reference](../goal/workflow/README.md).
 There is no placeholder `workflow.json` that could be mistaken for an executable Workflow.
 `GOAL.md` is generated from the expanded contract, not separately maintained rules.
 
@@ -168,7 +168,7 @@ The candidate binding is a JSON document with exactly these fields:
   "frozen": "/absolute/run/frozen",
   "freeze_digest": "<sha256 of freeze.json>",
   "candidate": {"path": "/absolute/candidate", "sha256": "<tree fingerprint>"},
-  "candidate_id": "c-<tree fingerprint>",
+  "candidate_id": "c-<Judge snapshot digest>",
   "collector": {"path": "/absolute/collector.py", "sha256": "<sha256>"},
   "sandbox": {"path": "/absolute/bwrap", "sha256": "<sha256>"},
   "gpu": {
@@ -187,7 +187,7 @@ The candidate binding is a JSON document with exactly these fields:
 `visible_devices` is a nonempty list of unique nonnegative integer indices, and `selected_uuids` is a same-length list of unique physical GPUs.
 Both list lengths must equal the frozen `budget.gpus` and `training.world_size`.
 `repetitions.functional` and `repetitions.data` are exactly one. `repetitions.numerics` must equal the frozen `comparison.target_repetitions`.
-The candidate ID is an owner-assigned identity and is bound to the candidate tree by both `path` and `sha256`.
+Use the candidate ID from the Runtime record. Managed Workflow derives it from the Judge snapshot digest. The separate `candidate.sha256` field uses the Task tree fingerprint.
 
 The Task uses the smaller of the frozen wall limit and GPU seconds divided by allocated GPUs. The [Workflow bridge](../goal/workflow/README.md#formal-target-workflow) also supplies `MODELADAPTER_TARGET_DEADLINE` as an absolute Unix timestamp to shorten the window to the remaining allowance. The supervisor enforces that cutoff independently of Workflow polling. Standalone callers must account for previous allocations themselves.
 

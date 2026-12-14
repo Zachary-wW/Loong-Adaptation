@@ -2,7 +2,7 @@
 
 `delivery` turns an existing frozen Task record, protected TARGET record,
 Judge run and candidate patch into a portable review directory. It is a common
-ModelAdapter component. It contains no model names, recipe imports, collector
+Loong-Adaptation component. It contains no model names, recipe imports, collector
 launches or training branches.
 
 The replay reads data files only. It never imports or executes code from the
@@ -53,7 +53,7 @@ Exit codes:
 
 | Code | Meaning |
 | ---: | --- |
-| `0` | The delivery directory was published. Read `status.state` for readiness. |
+| `0` | The delivery directory was published. Read `status` on stdout or `status.state` in `report/adaptation-report.json`. |
 | `2` | Invalid, missing, tampered or mismatched input. No output is published. |
 
 Publication and readiness are separate. A successful report may be
@@ -83,7 +83,7 @@ An optional `delivery-bundle.json` removes discovery ambiguity:
 }
 ```
 
-Paths are relative to the bundle root. `snapshot` and `metadata` are optional.
+Paths are relative to the bundle root. `snapshot` and `metadata` are optional. Supply the initial TARGET tree separately with `--baseline`. The bundle manifest has no `baseline` field.
 
 ## Review metadata
 
@@ -109,7 +109,7 @@ Unknown fields are rejected so typos cannot silently alter the report.
   ],
   "limitations": ["Known evidence or coverage limitation."],
   "references": [
-    {"label": "Source archive", "path": "relative/to/bundle/file", "sha256": "optional"},
+    {"label": "Source archive", "path": "relative/to/bundle/file"},
     {"label": "Review", "url": "https://example.invalid/review"}
   ],
   "reproduction": {
@@ -132,7 +132,7 @@ Unknown fields are rejected so typos cannot silently alter the report.
 ```
 
 Local reference paths resolve from the bundle root in `replay` mode, otherwise
-from the metadata file's directory. Declared digests are checked. Commands are
+from the metadata file's directory. Omit `sha256` or supply the actual 64-character lowercase hex digest. Declared digests are checked. Commands are
 rendered as review text and are never run.
 
 ## Output contract
@@ -154,7 +154,7 @@ itself. A file cannot contain its own SHA-256. Verify the manifest's
 
 ## Status meanings
 
-`historical_acceptance: PASS` means the archived TARGET bytes, strict numeric
+`historical_acceptance: PASS` means the archived TARGET bytes, task-defined numeric
 comparison and active Judge receipt chain agree with the frozen identities when
 replayed. It does not mean training was rerun.
 

@@ -17,7 +17,7 @@ RBA 先跑可复现的基线，再冻结验收。其 `goal/clawo/run.sh` 把 Jud
 
 - Workflow 节点恢复采用至少一次执行。Goal 节点支持传入 `threadId` 和从检查点恢复。跨阶段线程交接和回退由 Workflow 集成测试覆盖。 [Workflow 参考](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/skills/references/workflow.md)
 - Command Check 默认按 `exit == 0` 判定。Router 可读取节点成败和成功节点的结构化输出。命令的非零退出会使该 Check 失败，领域状态需通过正式回执传递。 [Command Check](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/src/verify/runner.ts#L93-L115) · [Router 条件](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/skills/references/workflow.md#routing-is-not-an-expression-language)
-- Contract Fingerprint 记录命令及其参数等声明。Judge、Runner、Probe 与环境内容的摘要由任务冻结逻辑固定。 [Fingerprint 定义](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/skills/references/verification.md#L343-L362)
+- Contract Fingerprint 记录命令及其参数等声明。Task 冻结准备工具、声明的探针和环境清单等输入。Runtime 在启动时另行绑定 Judge 和 Workflow 摘要。 [Fingerprint 定义](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/skills/references/verification.md#L343-L362)
 
 ### 8.6.0 本地探针
 
@@ -48,6 +48,6 @@ RBA 先跑可复现的基线，再冻结验收。其 `goal/clawo/run.sh` 把 Jud
 
 复用[固定版本的训练 Skill](https://github.com/Zachary-wW/add-embodied-model/tree/16270e6bbea29d967740cbb2303b213e5a7201f7/plugins/add-embodied-model/skills)时保留 Apache-2.0 许可信息。审查 `check_registration.py`、`check_train_loss.py`、`report.py` 和探针的输入、出处及反例。`guard-base-readonly.py` 只补充编辑器提示；正式路径用只读挂载或已有权限设施。
 
-## 未覆盖范围
+## 探针与当前测试的边界
 
-本地探针只覆盖 Clawo npm 包的部分内核行为。HTTP 启动、Harness 与 Skill 发现、Router 可信状态、跨节点交接、集群身份、GPU 作业恢复和双环境训练仍需按计划实测。
+以上记录以表中固定提交和 Clawo 8.6.0 为准。当前仓库的 [CPU 集成测试](../local-cpu-testing.md) 另行覆盖 Clawo HTTP 启动、阶段路由、证据关联和中断恢复，使用替代的 Goal 执行器和设备夹具。真实 Agent、Linux 多用户隔离、GPU 作业回收和双环境训练仍需按部署验证。

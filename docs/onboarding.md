@@ -13,7 +13,7 @@
 | 环境 | BASE 与 TARGET Python 可执行文件、版本、容器或 manifest |
 | 资产 | 权重、数据集、tokenizer、归一化统计和只读挂载位置 |
 | 训练语义 | seed、精度、微批、world size、梯度累积、optimizer、scheduler 和 step window |
-| 比较 | 指标定义、BASE/TARGET 次数、绝对或确定性规则、容差和样本覆盖 |
+| 比较 | v2 指标定义、BASE/TARGET 次数、绝对差规则、容差和样本覆盖 |
 | 资源 | GPU 列表和数量、最小空闲显存、墙钟、GPU-hours、修复轮数和清理方式 |
 | 存储 | 新运行目录、受保护 freeze、Judge root、日志和 checkpoint 空间 |
 
@@ -77,7 +77,7 @@ python3 -m goal inspect \
 
 复制 `analysis.template.yaml`，按 `FORMULATOR_BRIEF.md` 填满契约。保持 `base_paths`、`transplant_path`、checkpoint、datasets、tokenizer 和解释器路径为检查时的事实。补充：
 
-- 真实 `base_launch`、`target_launch` 和参数占位符。
+- 真实 `base_launch` 及其参数占位符，`target_launch` 使用 `pending_candidate` 并声明框架和入口约束。
 - BASE/TARGET 环境 manifest 与版本化资产。
 - 实际训练语义、指标语义和比较规则。
 - GPU、次数、墙钟、GPU-hours 和修复轮数。
@@ -106,17 +106,17 @@ runs/001/formulation/
 
 ## 4. 复核、预检与冻结
 
-任务所有者先复核 `task.yaml`、`formulation.json`、未解决 caveat 和预算。确认后才能执行。
+任务所有者先复核 `task.yaml`、`formulation.json`、待确认问题、预算和清理方式。将 `FROZEN_DIR` 设为尚不存在的受保护输出目录绝对路径。
 
 ```sh
 python3 -m task preflight \
   --task runs/001/formulation/task.yaml \
-  --output runs/001/preflight
+  --output "$FROZEN_DIR"
 ```
 
-`preflight` 校验任务、路径、环境、入口、资产、预算和 GPU inventory，不发布正式 freeze。输出目录不可复用。
+`preflight` 校验任务、路径、环境、入口、资产、预算和 GPU inventory，不启动训练，也不创建输出目录。
 
-BASE 准备使用同一个 task。先把 `FROZEN_DIR` 设为本次冻结使用的全新受保护目录绝对路径。
+预检通过且已获批准后，使用相同任务和输出路径执行 BASE。
 
 ```sh
 python3 -m task prepare \
@@ -132,15 +132,15 @@ python3 -m task verify --frozen "$FROZEN_DIR"
 
 CPU 夹具只能使用 `evidence_kind: local_fixture` 和 `--allow-fixture`。它不执行真实 BASE，也不能作为正式运行。
 
-## 5. 实现候选
+## 5. 确定候选改动范围
 
-只在 Task 授权的 TARGET 和写入路径内工作。常见改动包括：
+使用正式 Workflow 时，保留未适配的 LoongForge 工作树供 `start` 记录初始快照。随后由 Goal 在 Task 授权的 TARGET 写入路径内实施改动。常见改动包括：
 
 - 框架注册和真实训练入口。
 - Dataset Builder、Sampler、Transform、Collator 和分片。
 - Network、Module Tree、weight loading 和 loss 映射。
 - Trainer、optimizer、scheduler 和梯度累积。
-- TARGET 模型专属采集器、样本探针和指标映射。
+- 候选内的实际样本观测和指标记录。受信任的 collector 由 Runtime 在启动前单独绑定，候选不能修改。
 
 每次改动记录目的、实际命中的对象和复跑命令。`WORK_LOG.md` 可以提供人工交接，但它的 PASS 文字不是 Judge 证据。
 
@@ -165,7 +165,7 @@ python3 -m goal.workflow status --root RUN_ROOT --run-id RUN_ID
 python3 -m goal.workflow resume --root RUN_ROOT --run-id RUN_ID
 ```
 
-Judge 需要受保护运行目录。命令只传身份引用。
+只对已脱离的非终态运行使用 `resume`。Workflow 自动调用 Judge。以下命令供独立复核使用，要求 Runtime 已在受保护目录中绑定当前候选、TARGET 和检查尝试。
 
 ```sh
 export MODELADAPTER_JUDGE_ROOT=/path/to/protected/judge-root
@@ -232,7 +232,7 @@ python3 -m scripts.delivery replay \
   --output runs/001/replay
 ```
 
-`delivery` 不导入证据包代码、不执行补丁内容，也不会启动训练。只有显式提供 BASE 和候选快照时，它才会在隔离临时目录中调用 `git apply` 做 linkage。发布成功仍可能是 `BLOCKED`，表示回放完成但证据不足。`READY` 还需要当前候选快照、冻结输入、已验证的补丁到候选映射和全部静态检查通过。
+`delivery` 不导入证据包代码、不执行补丁内容，也不会启动训练。验证补丁需要初始 TARGET 快照和验收候选快照。工具在临时副本上调用 `git apply`，原生 BASE 只提供对照证据。发布成功仍可能是 `BLOCKED`，表示回放完成但证据不足。`READY` 还需要当前候选快照、冻结输入、已验证的补丁到候选映射和全部静态检查通过。
 
 ## 失败处理
 

@@ -1,6 +1,6 @@
 # 架构与边界
 
-ModelAdapter-Agent 把一次 LoongForge 模型适配拆成准备、冻结、执行和验收。业务方法放在 Skill 中，退出状态和恢复交给 Clawo，模型差异留在 recipe 或候选快照中，正式结论只由独立 Judge 根据受保护证据产生。
+Loong-Adaptation 把一次 LoongForge 模型适配拆成准备、冻结、执行和验收。业务方法放在 Skill 中，退出状态和恢复交给 Clawo，模型差异留在 recipe 或候选快照中，正式结论只由独立 Judge 根据受保护证据产生。
 
 ## 设计目标
 
@@ -51,7 +51,7 @@ ModelAdapter-Agent 把一次 LoongForge 模型适配拆成准备、冻结、执�
 
 `task prepare` 使用真实 BASE 入口。冻结记录包含契约、输入摘要、环境、启动参数、样本计划、原始 BASE 产物、比较规则、预算和生成的 `GOAL.md`。已有输出目录不复用。
 
-Workflow 只在实际运行中绑定冻结任务、当前候选、Judge 和受保护 Runtime。修改后的候选获得新的快照和身份。每个需要修复的检查消耗预算，并回到能够处理该失败类型的 Skill。
+Workflow 只在实际运行中绑定冻结任务、当前候选、Judge 和受保护 Runtime。修改后的候选获得新的快照和身份。每轮修复消耗一次 `max_repair_rounds` 额度，失败类型决定回到哪个 Skill。
 
 ## 权威记录
 
@@ -83,7 +83,7 @@ Task 支持 `train`，`training` 保留为别名。冻结阶段为 `adaptation` 
 - GPU 数、GPU-hours、墙钟、BASE 次数和修复轮数。
 - 相对转换、写入范围、冻结输出和不可变输入之间的边界。
 
-路径、摘要、未知字段、重复 YAML key、预算和正式证据模式都不能由候选自行放宽。`local_fixture` 只允许零 GPU 和 `formal_acceptance: false`。正式 TARGET 证据必须由 `task target` 从 `official_base` freeze 生成。
+路径、摘要、未知字段、重复 YAML key、预算和正式证据模式都不能由候选自行放宽。`local_fixture` 只允许零 GPU 和 `formal_acceptance: false`。正式 TARGET 证据必须由 `task target` 从 v2 `official_base` freeze 生成。
 
 ## 适配与精度
 
@@ -91,7 +91,7 @@ Task 支持 `train`，`training` 保留为别名。冻结阶段为 `adaptation` 
 
 `precision-alignment` 从已冻结的输入、RNG、Forward/Loss、Backward、optimizer 和 scheduler 逐步定位最早差异。没有可比差异时不要求无意义修改，有差异时使用同一候选的完整回归。
 
-Functional 或 Data 的可修复 FAIL 回到适配。只有 Numerics FAIL 回到精度。完整性错误、过期或缺失证据、不可比、未运行和预算耗尽不能进入修复。
+适配阶段检查 Functional、Data、Integrity。精度阶段复核这三项并检查 Numerics。Functional 或 Data 的可修复 FAIL 回到适配。只有 Numerics FAIL 回到精度。完整性错误、过期或缺失证据、不可比、未运行和预算耗尽不能进入修复。
 
 ## Judge 与恢复
 

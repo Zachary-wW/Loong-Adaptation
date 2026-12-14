@@ -65,7 +65,7 @@ MODELADAPTER_TEST_BWRAP=/absolute/path/to/bwrap \
 | `tests/integration` | Goal、Delivery、边界、原生 Goal 契约和回执重放 |
 | `recipes/*/tests` | 各模型包的 CPU 样本、绑定、采集和启动夹具 |
 
-边界测试会读取当前 recipe 目录和任务模板，动态检查公共模块是否导入 recipe 或写死模型名。公共模块包括 `task/`、`judge/`、`goal/workflow/`、`goal/` 和 `scripts/delivery/`。
+边界测试会读取当前 recipe 目录和任务模板，动态检查公共模块是否导入 recipe 或写死模型名。扫描范围包括 `task/`、`judge/`、`goal/`、`scripts/` 和 `tests/` 下的 Python 文件。
 
 ## 常用单组命令
 
@@ -76,16 +76,16 @@ python3 -B -m unittest discover -s tests/workflow -t . -p 'test_*.py' -v
 python3 -B -m unittest discover -s tests/integration -t . -p 'test_*.py' -v
 ```
 
-Recipe 测试由脚本按目录发现。需要单独调试某个文件时，先进入对应测试目录，或使用 `unittest` 的 `discover -s`，不要把 recipe 名写成公共脚本默认值。
+Recipe 测试由脚本按目录发现。需要单独调试某个文件时，从仓库根目录使用 `unittest` 的 `discover -s`，不要把 recipe 名写成公共脚本默认值。
 
 ## CPU Goal 与 Workflow
 
-默认测试不调用 Agent 模型。需要验证 SLA、路由和受保护回执时，运行：
+自动化回归使用夹具替代 Agent。以下手动示例需要配置实际 Agent 引擎，用于观察原生 Goal、阶段路由和受保护回执。
 
 - [原生 CPU Goal](../goal/workflow/README.md#run-the-native-cpu-goal)
 - [两阶段 CPU 训练](../goal/workflow/README.md#run-both-training-skills-on-cpu)
 
-两条路径都只产生 `local_fixture` 回执。它们不验证领域 Skill 的实际正确性，也不证明真实 provider、sandbox、scheduler 或 GPU 环境可用。
+两条路径都只产生 `local_fixture` 回执，不能证明实际模型迁移、生产隔离、调度或 GPU 环境满足正式验收要求。
 
 模型案例需要真实配置和挂载资产时，按照对应 recipe 的 CPU 说明运行。GigaBrain 0.7 的入口见 [GigaBrain 案例](../recipes/giga-brain07/README.md)。
 
@@ -96,7 +96,7 @@ Recipe 测试由脚本按目录发现。需要单独调试某个文件时，先�
 | Clawo HTTP 用例跳过 | 设置 `WORKFLOW_CLAWO_PACKAGE` |
 | Clawo 版本不符 | 使用固定 8.6.0 包并核对摘要 |
 | 端口绑定失败 | 检查回环网络和本机防火墙 |
-| 找不到模块 | 从仓库根目录运行，或进入对应测试目录 |
+| 找不到模块 | 从仓库根目录运行，核对依赖和测试包路径 |
 | 输出目录已存在 | 使用新的运行目录，不覆盖已有 freeze 或证据 |
 | Python 模块缺失 | 重新安装 `requirements.txt` |
 | 容器中的模拟 `nvidia-smi` 超时 | 清除容器的 `BASH_ENV` 和 `ENV` 注入后再运行 |

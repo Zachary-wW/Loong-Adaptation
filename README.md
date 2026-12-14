@@ -1,6 +1,6 @@
-# ModelAdapter-Agent
+# Loong-Adaptation
 
-ModelAdapter-Agent 帮助把已经在原生框架中训练的具身模型迁移到 LoongForge。它固定原训练任务，引导 Codex 修改目标代码，再由 Judge 检查当前候选能否训练、是否使用相同样本、数值是否对齐。
+Loong-Adaptation 帮助把已经在原生框架中训练的具身模型迁移到 LoongForge。它固定原训练任务，引导 Codex 修改目标代码，再由 Judge 检查当前候选能否训练、是否使用相同样本、数值是否对齐。
 
 Agent 可以提出改动和修复问题，但不能用自己的完成报告代替验收。最后结论来自受保护运行记录和原始产物。
 
@@ -38,7 +38,7 @@ GigaBrain 0.7 是当前已归档的真实案例。结果来自 2026-12-13 的 8 
 | 最坏差 | `0.0037395420951843`，位置 `[2, 2]` |
 | Judge | Functional、Data、Numerics、Integrity 和 Final Contract 历史 PASS |
 
-这条记录证明归档证据链在当时冻结的 8 卡任务、候选和环境上可以逐字回放。它没有重新执行训练，也不能证明当前源码树、当前 GPU 环境或未提供的候选快照仍然通过。证据包还缺少完整候选快照、部分冻结输入和补丁到候选的独立映射，因此当前交付复放是 `BLOCKED`，当前验收状态是 `NOT_PROVEN`。
+离线回放复核了归档中的数值和 Judge 回执。归档缺少完整候选快照、部分冻结输入和补丁到候选的独立映射，因此该归档的交付状态是 `BLOCKED`，当前验收状态是 `NOT_PROVEN`。
 
 案例的覆盖范围限于 A2D 短程训练。历史数据探针只验证了 rank 0。归档中的 `samples.json` 和 `effective.json` 含有从契约复制的计划值，不能证明所有训练进程实际使用了这些样本和配置。非 rank 0 的指标来自保留六位小数的训练日志。Eval、性能分析、长训和断点恢复没有被这份结果覆盖。GPU、容器、调度、存储和作业清理由任务运行环境提供，不由本仓库承诺。
 
@@ -47,7 +47,7 @@ GigaBrain 0.7 是当前已归档的真实案例。结果来自 2026-12-13 的 8 
 在 Linux GPU 主机上打开 Codex，把下面的路径换成本次任务的真实绝对路径，然后粘贴提示。它会先做只读预检，在获得契约和预算批准后继续完成适配、Judge 验收和 delivery。
 
 ```text
-使用 ModelAdapter-Agent（https://github.com/Zachary-wW/Loong-Adaptation）把这个模型接入 LoongForge。
+使用 Loong-Adaptation（https://github.com/Zachary-wW/Loong-Adaptation）把这个模型接入 LoongForge。
 把仓库克隆到我指定的独立目录，准备期间不要修改原始源码和共享资产。
 
 原生源码仓库：/absolute/path/to/native-model-source
@@ -70,6 +70,8 @@ TARGET Python：/absolute/path/to/target-env/bin/python
 python3 -m pip install -r requirements.txt
 ./scripts/test.sh core
 ```
+
+现有部署继续使用 `MODELADAPTER_*` 环境变量。项目改名保留了这些接口和已归档的记录格式。
 
 先写一个只描述事实的基础输入。路径换成当前环境中的真实位置。
 
@@ -119,19 +121,19 @@ python3 -m goal formulate \
 
 成功时会生成 `task.yaml`、`task.sha256`、`formulation.json` 和 `ADAPTATION_BRIEF.md`。此时只完成准备，没有运行 BASE、TARGET 或 GPU，`formal_acceptance` 仍为 `false`。
 
-由任务所有者复核契约和预算。把 `FROZEN_DIR` 设为本次冻结使用的全新受保护目录绝对路径，再运行预检与冻结。
+由任务所有者复核契约、预算、输入和清理方式。把 `FROZEN_DIR` 设为本次冻结使用的全新受保护目录绝对路径，再运行预检与冻结。
 
 ```sh
 python3 -m task preflight \
   --task runs/001/formulation/task.yaml \
-  --output runs/001/preflight
+  --output "$FROZEN_DIR"
 
 python3 -m task prepare \
   --task runs/001/formulation/task.yaml \
   --output "$FROZEN_DIR"
 ```
 
-`preflight` 不启动训练。`prepare` 会按契约执行或绑定 BASE，成功后才发布不可变 freeze。命令、字段和证据边界见 [Task 参考](task/README.md) 与 [接入指南](docs/onboarding.md)。
+`preflight` 校验拟发布路径，不创建冻结目录，也不启动训练。预检通过后，`prepare` 按契约执行 BASE，成功后才发布不可变 freeze。命令、字段和证据边界见 [Task 参考](task/README.md) 与 [接入指南](docs/onboarding.md)。
 
 ## 适配与验收
 
@@ -141,9 +143,9 @@ python3 -m task prepare \
   -> 完整分析与 task.yaml
   -> Task preflight / BASE freeze
   -> 模型适配
-  -> Functional + Data Gate
+  -> 适配检查（Functional、Data、Integrity）
   -> 精度对齐
-  -> Numerics + Integrity Gate
+  -> 精度检查（Functional、Data、Numerics、Integrity）
   -> Final Contract
   -> Candidate + Receipts + Delivery
 ```
@@ -171,7 +173,7 @@ python3 -m goal.workflow status --root RUN_ROOT --run-id RUN_ID
 python3 -m goal.workflow resume --root RUN_ROOT --run-id RUN_ID
 ```
 
-Judge 从受保护运行记录读取上下文。执行前设置 `MODELADAPTER_JUDGE_ROOT` 和 `MODELADAPTER_RUN_ID`。
+`status` 用于查询现有运行。仅在运行已脱离且尚未结束时使用 `resume`。Workflow 自动调用 Judge。单独复核时，先将 `MODELADAPTER_JUDGE_ROOT` 和 `MODELADAPTER_RUN_ID` 设为受保护的根目录和运行 ID，确保 Runtime 已绑定当前检查的 attempt。
 
 ```sh
 python3 -m judge verify \
@@ -188,7 +190,7 @@ python3 -m judge accept \
 
 ## 生成交付目录
 
-`delivery export` 读取已有的 freeze、受保护 TARGET、Judge run 和候选补丁。`TARGET_EVIDENCE_DIR` 取自该 Judge run 的 `run.json` 中的 `target.path`。回放不会导入证据包代码或启动训练。提供 `--baseline` 与 `--snapshot` 时，linkage 只在临时副本中应用补丁并执行静态指纹比较。
+`delivery export` 读取已有的 freeze、受保护 TARGET、Judge run 和候选补丁。`TARGET_EVIDENCE_DIR` 取自该 Judge run 的 `run.json` 中的 `target.path`。回放不会导入证据包代码或启动训练。提供 `--baseline` 与 `--snapshot` 时，工具只在临时副本中应用补丁。命令退出码 0 表示报告已发布，交付是否就绪看标准输出 JSON 的 `status` 字段。
 
 ```sh
 python3 -m scripts.delivery export \
