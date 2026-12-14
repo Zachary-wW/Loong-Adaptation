@@ -11,7 +11,7 @@ class CandidateTest(unittest.TestCase):
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory()
         self.addCleanup(self.scratch.cleanup)
-        root = Path(self.scratch.name)
+        root = Path(self.scratch.name).resolve()
         self.draft = root / "draft"
         self.snapshots = root / "snapshots"
         self.snapshots.mkdir()

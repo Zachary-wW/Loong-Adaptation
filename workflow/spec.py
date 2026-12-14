@@ -1,10 +1,29 @@
 """Compile the frozen training stages to Clawo 8.6.0 nodes."""
 
+from pathlib import Path
+
+
 CLAWO_VERSION = "8.6.0"
 CLAWO_INTEGRITY = "sha512-kNgJHVR5t/2BYMa9Vhsj3cjy9z9IgNuniaJILB0fYQEYNoPyV3nYG22/KXfiHi5CAANFkwpMQBCOVVVf//ClVQ=="
 STAGES = ("adaptation", "precision")
 SKILLS = {"adaptation": "model-adaptation", "precision": "precision-alignment"}
 FINAL = "final_contract"
+
+
+def goal_launcher(binding):
+    """Return the mandatory launch boundary for formal candidate Goals."""
+    if binding.get("evidence_kind") != "official_target":
+        return {}
+    bridge = binding.get("target_bridge")
+    if not isinstance(bridge, dict) or not isinstance(bridge.get("isolation"), dict):
+        raise ValueError("formal TARGET Goal lacks frozen provisioning")
+    launcher = bridge["isolation"].get("launcher")
+    if not isinstance(launcher, str) or not launcher:
+        raise ValueError("formal TARGET Goal lacks an operator launcher")
+    path = Path(launcher)
+    if not path.is_absolute() or path.resolve() != path:
+        raise ValueError("formal TARGET Goal launcher must be an absolute canonical path")
+    return {"launcher": [launcher]}
 
 
 def gate_checks(binding):
@@ -14,6 +33,7 @@ def gate_checks(binding):
 
 def compile_spec(binding):
     root, run = binding["root"], binding["run_id"]
+    launcher = goal_launcher(binding)
 
     def contract(node, operations):
         return {"id": node, "checkEnv": "minimal", "protectTests": False, "checks": [
@@ -54,6 +74,7 @@ def compile_spec(binding):
             {"id": stage + "-goal", "kind": "goal", "engine": binding["engine"], "next": gate,
              "timeoutMs": binding["wall_ms"],
              "objective": objective,
+             **launcher,
              **({"sandboxMode": "workspace-write"} if "skills" in binding else {})},
             verifier(gate, [("verify", c) for c in gate_checks(binding)[gate]], stage + "-route", branch=True),
             router(stage + "-route", gate, advance, stage + "-repair-adaptation"),

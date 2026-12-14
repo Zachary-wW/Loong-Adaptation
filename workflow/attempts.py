@@ -11,12 +11,13 @@ from judge.model import Attempt, Status, VERDICTS
 from judge.receipts import Slot, active
 from task import TaskError
 from task.runner import decode_json
-from task.schema import canonical, digest
+from task.schema import canonical, digest, fields, integer
 
 from workflow.candidate import capture, inventory, snapshot_manifest
-from workflow.io import Blocked, Clawo, ident, read, require, save, sha
-from workflow.runtime import receipt, runtime, set_attempt
+from workflow.io import Blocked, Clawo, ident, read, require, safe, save, sha
+from workflow.runtime import receipt, record, runtime, set_attempt
 from workflow.spec import FINAL, gate_checks
+from workflow.target_jobs import TargetJobs
 
 NONTERMINAL_JOB = {"queued", "running"}
 TERMINAL_JOB = {"succeeded", "failed", "cancelled"}
@@ -29,6 +30,7 @@ class Attempts:
         self.path = self.directory / "attempts.json"
         self.state = read(self.path, missing={"jobs": {}, "calls": {}, "links": {}, "actions": {}, "invalid": []})
         self.http = Clawo(binding)
+        self.targets = TargetJobs(self) if binding.get("evidence_kind") == "official_target" else None
 
     def persist(self):
         save(self.path, self.state)
@@ -38,12 +40,13 @@ class Attempts:
         require(seconds > 0, "workflow wall budget exhausted")
         return seconds
 
-    def _command(self, argv, *, scheduler=False):
+    def _command(self, argv, *, scheduler=False, timeout=None):
         env = {"PATH": os.defpath, "LANG": "C.UTF-8", "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
                "MODELADAPTER_JUDGE_ROOT": self.b["root"], "MODELADAPTER_RUN_ID": self.b["run_id"]}
         cwd = self.b["tool_cwd"] if scheduler else Path(self.b["entry"]).parent.parent
-        return subprocess.run(argv, cwd=cwd, env=env, timeout=min(self._remaining(), 10) if scheduler
-                              else self._remaining(), capture_output=True, text=True, errors="replace")
+        limit = min(self._remaining(), timeout or 10) if scheduler else self._remaining()
+        return subprocess.run(argv, cwd=cwd, env=env, timeout=limit, capture_output=True,
+                              text=True, errors="replace")
 
     def _scheduler(self, op, job):
         reply = self._command([*self.b["scheduler_argv"], op, "--key", job["key"]], scheduler=True)
@@ -56,6 +59,19 @@ class Attempts:
     def _job_key(identity, check, attempt):
         parts = [identity.run_id, identity.candidate_id, identity.candidate_digest, check, attempt.attempt_id, "target"]
         return sha(canonical(parts))
+
+    def ensure_target(self):
+        if self.targets is not None:
+            try:
+                self.targets.ensure()
+            except (Blocked, TaskError, OSError, ValueError, KeyError, TypeError,
+                    subprocess.TimeoutExpired) as exc:
+                self.state["target_error"] = str(exc)
+                self.persist()
+                raise
+            if "target_error" in self.state:
+                self.state.pop("target_error")
+                self.persist()
 
     def _job(self, key):
         jobs = self.state["jobs"]
@@ -128,20 +144,26 @@ class Attempts:
             reference.update(job_key=key, job_id=self.state["jobs"][key]["job_id"])
         return reference
 
-    def _capture_draft(self, run, node, current, record):
+    def _capture_draft(self, run, node):
         captured = self.state.setdefault("gate_candidates", {})
         visit = node + ":" + str(run["nodes"][node]["visits"])
         previous = captured.get(visit)
-        if previous == current.identity.candidate_id:
-            return
-        candidate = capture(Path(self.b["cwd"]), current.snapshot.parent, self.b["workspace_baseline"],
-                            current.contract["write_paths"])
-        require(previous in (None, candidate["candidate_id"]), "candidate changed during a Gate visit")
-        captured[visit] = candidate["candidate_id"]
-        self.persist()
-        if candidate != record["current_candidate"]:
-            record.update(current_candidate=candidate, attempts={})
-            save(self.directory / "run.json", record)
+        with record(self.directory, self.b) as current:
+            if previous == current["current_candidate"]["candidate_id"]:
+                return
+            candidate = capture(Path(self.b["cwd"]), self.directory / "snapshots",
+                                self.b["workspace_baseline"], self.b["write_paths"])
+            require(previous in (None, candidate["candidate_id"]),
+                    "candidate changed during a Gate visit")
+            captured[visit] = candidate["candidate_id"]
+            self.persist()
+            if candidate != current["current_candidate"]:
+                current.update(current_candidate=candidate, attempts={})
+                current.pop("target", None)
+                save(self.directory / "run.json", current)
+                if "run_binding_digest" in self.b:
+                    self.b.pop("run_binding_digest")
+                    save(self.directory / "binding.json", self.b)
 
     def require_current_draft(self, current):
         if "workspace_baseline" in self.b:
@@ -173,10 +195,14 @@ class Attempts:
                                  "receipt": result.reference(current)}).decode(), end="", flush=True)
             return VERDICTS[result.status]
 
-        if operation == "verify" and "workspace_baseline" in self.b:
-            with runtime(self.directory, self.b) as (current, record):
-                self._capture_draft(run, node, current, record)
+        if operation == "verify":
+            if "workspace_baseline" in self.b:
+                self._capture_draft(run, node)
+            self.ensure_target()
         with runtime(self.directory, self.b) as (current, record):
+            if "run_binding_digest" not in self.b:
+                self.b["run_binding_digest"] = current.identity.run_binding_digest
+                save(self.directory / "binding.json", self.b)
             result = read_result(current)
             if result is not None:
                 return record_result(current, result)

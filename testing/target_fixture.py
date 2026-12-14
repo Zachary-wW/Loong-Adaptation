@@ -11,10 +11,66 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 from task.preflight import fingerprint, sha256_file
 from testing.cli_fixture import ROOT, CliFixture
+
+
+PORTABLE_RUNNER = r'''
+"""Test-only launcher that supplies a temporary device root and mount view."""
+
+import json
+import runpy
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+repository, device_root, arguments = sys.argv[1:4]
+sys.path.insert(0, repository)
+import task.gpu_sandbox as gpu_sandbox
+
+devices = Path(device_root)
+devices.mkdir(mode=0o700, parents=True, exist_ok=True)
+for name in [*(f"nvidia{index}" for index in range(16)), *gpu_sandbox.AUXILIARY_DEVICES]:
+    (devices / name).write_text("")
+
+real_exists = Path.exists
+mocked_mounts = {Path("/sys"), Path("/etc/alternatives")}
+
+
+def exists(path):
+    return path in mocked_mounts or real_exists(path)
+
+
+sys.argv = ["task", *json.loads(arguments)]
+with patch.object(gpu_sandbox, "DEVICE_ROOT", devices), \
+        patch.object(Path, "exists", exists):
+    runpy.run_module("task", run_name="__main__", alter_sys=True)
+'''
+
+
+def portable_target_command(arguments: list[str], device_root: Path) -> list[str]:
+    """Build a CPU-test command without adding a production execution mode."""
+    if arguments[:1] != ["target"]:
+        raise ValueError("the portable TARGET launcher only supports the target command")
+    return [sys.executable, "-I", "-B", "-c", PORTABLE_RUNNER, str(ROOT),
+            str(device_root), json.dumps(arguments)]
+
+
+@contextmanager
+def existing_test_gpu_mounts():
+    """Expose only Linux GPU mount points that the CPU fixture does not need."""
+    mocked_mounts = {Path("/sys"), Path("/etc/alternatives")}
+    real_exists = Path.exists
+
+    def exists(path):
+        return path in mocked_mounts or real_exists(path)
+
+    with patch.object(Path, "exists", exists):
+        yield
 
 
 EXPECTED = {"registry": "fixture", "schema": "Recipe", "dataset": "Dataset", "model": "Model",
@@ -84,10 +140,11 @@ else:
               for name, value in contract["assets"].items()}
     (out / "effective.json").write_text(json.dumps({"training": training, "assets": assets}))
     metric = contract["comparison"]["rule"]["metric"]
+    objective = 1.0 - float(recipe.get("delta", 0.0))
     rows = []
     for step in range(training["start_step"], training["start_step"] + training["steps"]):
         for rank in range(training["world_size"]):
-            rows.append({"step": step, "rank": rank, "metrics": {metric: 1.0}})
+            rows.append({"step": step, "rank": rank, "metrics": {metric: objective}})
     (out / "metrics.jsonl").write_text("".join(json.dumps(row) + "\\n" for row in rows))
 '''
 
@@ -243,7 +300,7 @@ class TargetFixture(CliFixture):
             prefix="modeladapter-bwrap-", dir="/var/tmp")).resolve()
         self.addCleanup(shutil.rmtree, protected, True)
         stub = protected / "bwrap"
-        self.write_exec(stub, f'#!/bin/dash\nexec /usr/bin/python3 "{helper}" "$@"\n')
+        self.write_exec(stub, f'#!/bin/dash\nexec "{sys.executable}" "{helper}" "$@"\n')
         return stub
 
     def write_binding(self, collector: Path, bwrap: Path, candidate: Path | None = None,
@@ -273,9 +330,12 @@ class TargetFixture(CliFixture):
     def run_target(self, *, expected: int = 0, output: Path | None = None,
                    env: dict | None = None) -> subprocess.CompletedProcess:
         out = output or (self.root / "target-evidence")
+        command = portable_target_command(
+            ["target", "--frozen", str(self.frozen), "--binding", str(self.binding),
+             "--output", str(out)],
+            self.root / "portable-devices")
         result = subprocess.run(
-            [str(ROOT / "scripts/run.sh"), "target", "--frozen", str(self.frozen),
-             "--binding", str(self.binding), "--output", str(out)],
+            command,
             cwd=self.root, capture_output=True, text=True, timeout=60,
             env={**self.target_env, **(env or {})})
         self.result = result

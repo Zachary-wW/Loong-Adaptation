@@ -17,7 +17,7 @@ from task import TaskError
 from task.gpu_sandbox import AUXILIARY_DEVICES, GpuSandbox
 from task.preflight import fingerprint, sha256_file
 from task.target import ARTIFACTS, CHECKS, RECORD_VERSION, load_binding
-from testing.target_fixture import EXPECTED, TargetFixture
+from testing.target_fixture import EXPECTED, TargetFixture, existing_test_gpu_mounts
 
 
 def tree_hash(root: Path) -> str:
@@ -111,7 +111,7 @@ class TargetBindingTests(TargetFixture):
             (devices / name).write_text("")
         output = self.root / "output"
         output.mkdir()
-        with patch("task.gpu_sandbox.DEVICE_ROOT", devices):
+        with patch("task.gpu_sandbox.DEVICE_ROOT", devices), existing_test_gpu_mounts():
             sandbox = GpuSandbox.bind({"path": str(self.bwrap), "sha256": sha256_file(self.bwrap)})
             argv = sandbox.command(
                 sys.executable, self.collector, self.candidate, self.frozen / "task.yaml",
@@ -157,7 +157,7 @@ class TargetBindingTests(TargetFixture):
         (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
         python = venv / "bin" / "python"
         python.symlink_to(sys.executable)
-        with patch("task.gpu_sandbox.DEVICE_ROOT", devices):
+        with patch("task.gpu_sandbox.DEVICE_ROOT", devices), existing_test_gpu_mounts():
             sandbox = GpuSandbox.bind({"path": str(self.bwrap), "sha256": sha256_file(self.bwrap)})
             argv = sandbox.command(
                 str(python), self.collector, self.candidate, self.frozen / "task.yaml",

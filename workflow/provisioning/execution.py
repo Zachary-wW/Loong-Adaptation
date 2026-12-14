@@ -1,14 +1,22 @@
-"""Experimental read-only Linux readiness checks for an operator-provisioned adapter.
+"""Read-only Linux readiness checks for an operator-provisioned adapter.
 
-Only trusted Runtime code may supply provisioning or select its own role. This
-module does not start processes, establish isolation, or authorize formal runs.
-The formal Workflow CLI does not import it. Keep it for diagnostics only.
+Workflow imports ``load_manifest`` to reject malformed role declarations, and
+the runnable TARGET bridge calls ``check_readiness`` inside the externally
+started launch-role process. Neither helper starts or confines a process.
+These metadata checks do not establish isolation or authorize a formal result.
 """
 
 import stat
 import sys
+import json
 from dataclasses import dataclass
 from pathlib import Path
+
+from task.schema import fields, integer, require, text
+
+
+MANIFEST_VERSION = "1"
+ISOLATION = "externally-provisioned-linux-v1"
 
 
 class ExecutionNotReady(RuntimeError):
@@ -30,11 +38,61 @@ class Provisioning:
     collector: Role
     judge: Role
     launcher: Path
+    isolation: str = ISOLATION
 
 
 def _require(condition: bool, reason: str) -> None:
     if not condition:
         raise ExecutionNotReady(reason)
+
+
+def load_manifest(path: Path) -> Provisioning:
+    """Parse the operator's role declaration.
+
+    This validates syntax and distinct identities only. ``check_readiness``
+    remains the runtime check for the process and protected path metadata.
+    """
+    try:
+        document = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        raise ExecutionNotReady(f"cannot read execution provisioning: {exc}") from exc
+    try:
+        fields(document, "execution provisioning",
+               ("schema_version", "isolation", "operator_uid", "roles", "launcher"))
+        require(document["schema_version"] == MANIFEST_VERSION,
+                "unsupported execution provisioning schema_version")
+        require(document["isolation"] == ISOLATION,
+                f"execution isolation must be {ISOLATION}")
+        operator = integer(document["operator_uid"], "execution provisioning operator_uid")
+        raw_roles = document["roles"]
+        fields(raw_roles, "execution provisioning roles",
+               ("candidate", "launch", "collector", "judge"))
+        roles = {}
+        for name in ("candidate", "launch", "collector", "judge"):
+            value = raw_roles[name]
+            fields(value, f"execution provisioning roles.{name}",
+                   ("uid", "gid", "directory"))
+            directory = Path(text(value["directory"], f"roles.{name}.directory"))
+            require(directory.is_absolute() and directory.resolve() == directory,
+                    f"roles.{name}.directory must be canonical and absolute")
+            roles[name] = Role(integer(value["uid"], f"roles.{name}.uid", 1),
+                               integer(value["gid"], f"roles.{name}.gid", 1),
+                               directory)
+        launcher = Path(text(document["launcher"], "execution provisioning launcher"))
+        require(launcher.is_absolute() and launcher.resolve() == launcher,
+                "execution provisioning launcher must be canonical and absolute")
+        require(operator not in {role.uid for role in roles.values()},
+                "operator UID must be distinct from execution roles")
+        require(len({role.uid for role in roles.values()}) == len(roles),
+                "execution roles require distinct UIDs")
+        require(len({role.gid for role in roles.values()}) == len(roles),
+                "execution roles require distinct GIDs")
+        return Provisioning(operator, launcher=launcher,
+                            isolation=document["isolation"], **roles)
+    except Exception as exc:
+        if isinstance(exc, ExecutionNotReady):
+            raise
+        raise ExecutionNotReady(f"invalid execution provisioning: {exc}") from exc
 
 
 def _check_process(status: str, role: Role, *, candidate: bool) -> None:

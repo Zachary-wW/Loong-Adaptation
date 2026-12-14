@@ -14,21 +14,39 @@ from workflow.spec import FINAL
 
 
 @contextmanager
-def runtime(directory, binding):
+def record(directory, binding):
     path = directory / "run.json"
     with lock(directory / ".runtime.lock"):
-        record = decode_json(read_bytes(path, protected=True))
-        candidate = identifier(record["current_candidate"]["candidate_id"], "candidate_id")
+        value = decode_json(read_bytes(path, protected=True))
+        require(value["workflow_digest"] == binding["workflow_digest"],
+                "Judge Runtime Workflow digest differs")
+        require(value["frozen"] == binding["frozen"], "Judge Runtime freeze differs")
+        yield value
+
+
+@contextmanager
+def runtime(directory, binding):
+    with record(directory, binding) as value:
+        candidate = identifier(value["current_candidate"]["candidate_id"], "candidate_id")
         run = load_run(directory, Request(binding["task_id"], binding["run_id"], candidate, ""))
-        require(record["workflow_digest"] == binding["workflow_digest"], "Judge Runtime Workflow digest differs")
-        require(str(run.frozen) == binding["frozen"], "Judge Runtime freeze differs")
         require("run_binding_digest" not in binding or run.identity.run_binding_digest == binding["run_binding_digest"],
                 "Judge Runtime binding changed")
         if "evidence_kind" in binding:
-            require(binding["evidence_kind"] == run.contract["evidence_kind"]
+            require(binding["evidence_kind"] == run.mode
                     and binding["checks"] == [c for c in run.contract["required_checks"] if c != FINAL],
                     "Workflow evidence mode or checks differ from the frozen task")
-        yield run, record
+        yield run, value
+
+
+def bind_target(directory, binding, candidate, relation):
+    """Publish a validated protected TARGET record for the current candidate."""
+    path = directory / "run.json"
+    with record(directory, binding) as value:
+        require(value["current_candidate"] == candidate,
+                "candidate changed before TARGET evidence was bound")
+        value["target"] = relation
+        save(path, value)
+        return value
 
 
 def set_attempt(run, record, check, attempt):
