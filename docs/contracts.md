@@ -1,6 +1,6 @@
 # 接口与验收协议
 
-本文定义[训练版计划](implementation-plan.md)的目标协议。当前支持 `train` Scope 的 `local_fixture` CPU 回执，以及受保护 `official_target` TARGET 证据路径。任务准备见[任务 CLI 参考](../task/README.md)，两个训练 Skill 的实跑入口见[两阶段 CPU 训练](../workflow/README.md#run-both-training-skills-on-cpu)。真实 GigaBrain 3.5B、8 卡 GPU BASE/TARGET 已通过正式 Final Contract；子 Scope、生产级多租户候选 Sandbox 和集群调度仍未完成。测试中的 fake bubblewrap、fake `nvidia-smi` 和 CPU collector 不证明 GPU 结果。Clawo 上游已观察行为见[参考源码与探针记录](source-review.md)。
+本文定义[训练版计划](design/implementation-plan.md)的目标协议。当前支持 `train` Scope 的 `local_fixture` CPU 回执，以及受保护 `official_target` TARGET 证据路径。任务准备见[任务 CLI 参考](../task/README.md)，两个训练 Skill 的实跑入口见[两阶段 CPU 训练](../workflow/README.md#run-both-training-skills-on-cpu)。真实 GigaBrain 3.5B、8 卡 GPU BASE/TARGET 已通过正式 Final Contract；子 Scope、生产级多租户候选 Sandbox 和集群调度仍未完成。测试中的 fake bubblewrap、fake `nvidia-smi` 和 CPU collector 不证明 GPU 结果。Clawo 上游已观察行为见[参考源码与探针记录](design/source-review.md)。
 
 ## 流程和状态归属
 
@@ -30,7 +30,7 @@ Agent 可修改授权路径下的 TARGET、WORK_LOG 和 Debug 产物。正式检
 
 ## Task Contract 与 Scope
 
-原型把 GigaBrain 的旧 V3.1 输入绑定为 `train`，保留 `target_launch.status: pending_candidate`；输入和生成的 `task.yaml` 不同，见[运行手册](../recipes/giga-brain07/README.md)。新版 `train` 为公开入口，`training` 为别名，先后运行适配和精度两个阶段。训练子 Scope 由 PR-05 增加；不把旧 `all` 静默解释为新版 `train`。Eval 与跨模型 Benchmark 不属于本轮。
+GigaBrain 任务包会把 V3.1 输入绑定为 `train`，保留 `target_launch.status: pending_candidate`；输入和生成的 `task.yaml` 不同，见[运行手册](../recipes/giga-brain07/README.md)。`train` 为公开入口，`training` 为别名，先后运行适配和精度两个阶段。训练子 Scope 不在当前 CLI 中暴露；旧 `all` 不再作为新入口解释。Eval 与跨模型 Benchmark 不属于当前范围。
 
 | Scope | 阶段 | 必选业务检查 |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ Agent 可修改授权路径下的 TARGET、WORK_LOG 和 Debug 产物。正式检
 
 Prepare 验证路径、入口、环境、资产、授权写入边界、资源预算和 Scope 前置条件。声明须采集 BASE 时，使用真实入口记录生效的 batch、样本、seed、精度、optimizer、Scheduler、梯度累积和指标语义。模型专属启动及探针由任务侧绑定。缺必需输入或 BASE 证据不发布正式 freeze。用户批准改规则或参考输入时，创建新 freeze 并保留历史运行。
 
-PR-01 原子发布 `freeze.json`、任务契约、BASE 产物清单和生成的 `GOAL.md`。`start` 通过 `RunBinding` 绑定实际 Judge 和 Workflow，不改已发布的 freeze。可信文件、候选工作树、作业产物和 Debug 目录按执行身份隔离。
+Task 原子发布 `freeze.json`、任务契约、BASE 产物清单和生成的 `GOAL.md`。`start` 通过 `RunBinding` 绑定实际 Judge 和 Workflow，不改已发布的 freeze。可信文件、候选工作树、作业产物和 Debug 目录按执行身份隔离。
 
 ## Candidate 和正式回执
 
@@ -57,7 +57,7 @@ Agent 提交候选供 Runtime 审核。Runtime 校验文件范围、工作树清
 
 ## Judge 命令协议
 
-PR-02 的目标入口为 `python -m judge verify --task-id ID --candidate-id ID --check-id ID` 和 `python -m judge accept --task-id ID --candidate-id ID`。命令只接收身份引用，其余输入由受保护的任务记录解析。`official_target` 模式在 `run.json` 中额外绑定 `target.path`、`target.record_sha256`、`target.candidate_id` 和 `target.candidate_fingerprint`。Runtime 显式绑定运行上下文，不猜最近一次运行。Debug 可共享底层工具，使用单独入口和输出目录，不发布正式回执。
+Judge 的目标入口为 `python -m judge verify --task-id ID --candidate-id ID --check-id ID` 和 `python -m judge accept --task-id ID --candidate-id ID`。命令只接收身份引用，其余输入由受保护的任务记录解析。`official_target` 模式在 `run.json` 中额外绑定 `target.path`、`target.record_sha256`、`target.candidate_id` 和 `target.candidate_fingerprint`。Runtime 显式绑定运行上下文，不猜最近一次运行。Debug 可共享底层工具，使用单独入口和输出目录，不发布正式回执。
 
 | 状态 | 退出码 | 下一步 |
 | --- | ---: | --- |

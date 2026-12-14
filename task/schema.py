@@ -154,7 +154,7 @@ def validate(value):
     require(isinstance(task["task_id"], str) and
             re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}", task["task_id"]), "invalid task_id")
     text(task["model"], "model")
-    require(task["scope"] in ("train", "training"), "PR-01 supports only scope train/training")
+    require(task["scope"] in ("train", "training"), "scope must be train or training")
     task["scope"] = "train"
     require(task["evidence_kind"] in ("official_base", "local_fixture"), "invalid evidence_kind")
     require(isinstance(task["base_paths"], list) and task["base_paths"], "base_paths must not be empty")
@@ -200,7 +200,7 @@ def validate(value):
     require(len(set(launch["artifacts"])) == len(launch["artifacts"]), "duplicate baseline artifact")
     target = task["target_launch"]
     fields(target, "target_launch", ("status", "framework", "entrypoint_constraint", "bind_before"))
-    require(target["status"] == "pending_candidate", "TARGET must remain pending_candidate in PR-01")
+    require(target["status"] == "pending_candidate", "TARGET status must remain pending_candidate")
     require(target["bind_before"] == "formal_acceptance", "TARGET must bind before formal_acceptance")
     for key in ("framework", "entrypoint_constraint"):
         text(target[key], f"target_launch.{key}")

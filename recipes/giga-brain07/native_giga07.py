@@ -26,7 +26,7 @@ from task.schema import canonical, require
 
 
 class CaptureError(TaskError):
-    """The native run did not produce auditable PR-01 observations."""
+    """The native run did not produce auditable observations."""
 
 
 def _unwrap(value: Any) -> Any:

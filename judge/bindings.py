@@ -144,8 +144,8 @@ def load_run(directory: Path, request: Request) -> Run:
     for name in ("freeze.json", "freeze.sha256", "task.yaml"):
         file_info(frozen / name)
     expected_freeze = sha256(record["freeze_digest"], "freeze_digest")
-    # Pin the freeze and contract before PR-01 probes either Python executable.
-    # freeze.json includes the full BASE manifest, so it uses the PR-01 file size policy.
+    # Pin the freeze and contract before probing either Python executable.
+    # freeze.json includes the full BASE manifest, so it uses the task file size policy.
     freeze_path = frozen / "freeze.json"
     with freeze_path.open("rb") as stream:
         frozen_bytes = stream.read()

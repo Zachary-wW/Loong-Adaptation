@@ -275,7 +275,7 @@ Optional (ask once; if unanswered, apply the defaults stated below):
    - First run local interface validation without a benchmark when possible:
 
      ```bash
-     PYTHONPATH=/workspace/LoongForge-VLA python - <<'PY'
+     PYTHONPATH="${LOONGFORGE_ROOT:?set LOONGFORGE_ROOT}" python - <<'PY'
      import numpy as np
      from loongforge.embodied.eval.servers.predict_action_interface import call_predict_action, validate_predict_action_model
 

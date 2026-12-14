@@ -1,4 +1,4 @@
-# Judge CPU 契约
+# Judge 契约
 
 The Judge evaluates trusted local CPU fixtures and protected `official_target` evidence. A fixture `PASS`, including a Final Contract `PASS`, has `evidence_kind: local_fixture` and `formal_acceptance: false`. An `official_target` Final Contract `PASS` has `evidence_kind: official_target` and `formal_acceptance: true` only after the Task-published evidence and every required check verify.
 The Judge never launches a collector in `official_target` mode. It reads the protected artifacts and rechecks their record. The optional bubblewrap path remains a CPU fixture launcher, not a production candidate sandbox.

@@ -18,7 +18,7 @@ from task.schema import canonical, load
 from testing.cli_fixture import CliFixture, FIXTURE, ROOT, RUN
 
 
-class PR01Tests(CliFixture):
+class TaskContractTests(CliFixture):
     def test_normal_entrypoint_alias_freeze_and_verify(self):
         self.task["scope"] = "training"
         self.save()
@@ -32,8 +32,8 @@ class PR01Tests(CliFixture):
         self.assertEqual(frozen["comparison"]["target_repetitions"], 1)
         self.assertIn("local_fixture", (self.output / "GOAL.md").read_text())
         staged = json.loads((self.output / "staged-inputs.json").read_text())
-        self.assertEqual(staged["workflow"]["owner"], "PR-03")
-        self.assertEqual(staged["judge"]["owner"], "PR-02")
+        self.assertEqual(staged["workflow"]["owner"], "workflow")
+        self.assertEqual(staged["judge"]["owner"], "judge")
         self.assertFalse((self.output / "workflow.json").exists())
         summary = json.loads((self.output / "baseline" / "summary.json").read_text())
         self.assertEqual(summary["base_invocations"], 2)
@@ -114,7 +114,7 @@ class PR01Tests(CliFixture):
         self.assert_blocked("unknown fields", "preflight")
 
     def test_launch_scope_and_budget_validation(self):
-        cases = [(["scope"], "all", "only scope train/training"),
+        cases = [(["scope"], "all", "scope must be train or training"),
                  (["base_launch", "args"], ["--output", "{unknown}"], "must bind {output_dir}"),
                  (["base_launch", "args"], ["{output_dir}", "{config.__class__}"], "unsafe BASE argument"),
                  (["base_launch", "env"], {"LD_PRELOAD": "bad"}, "unknown fields"),

@@ -94,7 +94,7 @@ def start(args, directory):
                "frozen": str(frozen), "workflow_digest": fingerprint()}
     managed = "collector" in config
     checks = task["required_checks"]
-    require(task["stages"] == list(STAGES), "only the frozen PR-01 train workflow is supported")
+    require(task["stages"] == list(STAGES), "only the frozen train workflow is supported")
     checks = [ident(check) for check in checks if check != FINAL]
     cwd = Path(task["transplant_path"]).resolve(strict=True)
     tool_cwd = safe(Path(config.get("tool_cwd", str(SOURCE))))

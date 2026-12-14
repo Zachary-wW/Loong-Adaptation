@@ -1,7 +1,8 @@
-"""Read-only Linux readiness checks for an operator-provisioned adapter.
+"""Experimental read-only Linux readiness checks for an operator-provisioned adapter.
 
 Only trusted Runtime code may supply provisioning or select its own role. This
 module does not start processes, establish isolation, or authorize formal runs.
+The formal Workflow CLI does not import it. Keep it for diagnostics only.
 """
 
 import stat

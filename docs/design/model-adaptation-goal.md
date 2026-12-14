@@ -1,8 +1,8 @@
 # 交付通用模型训练适配 Agent
 
-从冻结的 BASE 训练任务出发，让真实 Agent 使用 `model-adaptation` 和 `precision-alignment`，产出能在 LoongForge 实际训练的 TARGET。由独立 Judge 验收当前候选，不以 Agent 自报、流程结束或 CPU 夹具代替验收。首版完成 `train` 全流程，`training` 保留为别名。Eval、训练子 Scope、长训 checkpoint 恢复和跨模型 Benchmark 不在本 Goal 内。
+从冻结的 BASE 训练任务出发，让真实 Agent 使用 `model-adaptation` 和 `precision-alignment`，产出能在 LoongForge 实际训练的 TARGET。由独立 Judge 验收当前候选，不以 Agent 自报、流程结束或 CPU 夹具代替验收。当前版本完成 `train` 全流程，`training` 保留为别名。Eval、训练子 Scope、长训 checkpoint 恢复和跨模型 Benchmark 不在本 Goal 内。
 
-遵守 [AGENTS.md](../AGENTS.md)、[实现方案](implementation-plan.md)和[验收协议](contracts.md)。以 GigaBrain 0.7 做真实验收，不以它定义公共流程。把入口、采集、指标语义和阈值留在 [GigaBrain 任务包](../recipes/giga-brain07/README.md)；换掉该任务包不修改核心代码。
+遵守 [AGENTS.md](../../AGENTS.md)、[实现方案](implementation-plan.md)和[验收协议](../contracts.md)。以 GigaBrain 0.7 做真实验收，不以它定义公共流程。把入口、采集、指标语义和阈值留在 [GigaBrain 任务包](../../recipes/giga-brain07/README.md)；换掉该任务包不修改核心代码。
 
 ## 只保留一个训练入口
 
@@ -43,7 +43,7 @@
 
 范围为 `judge/` 的可信执行绑定、已有 Launcher 接线和 `recipes/giga-brain07/`。先复用可用的隔离和 GPU 运行设施。候选不能写 BASE、冻结、Judge、回执或作业凭据；在非 GPU 环境先实测权限边界。正式模式不能仅靠一个配置标签开启。若现有设施无法证明隔离或回收，禁止正式启动。
 
-按 [V2 BASE 流程](../recipes/giga-brain07/BASE-v2.md)在 `2816-docker` 确认源码、LoongForge 快照、数据、ckpt、容器环境及正式契约。`/ssd3/weizhihao/add-embodied-model/artifacts` 下的已有资产只读。批准的窗口、次数、GPU 数、墙钟、GPU-hours 和重试上限齐备后，才可在新运行目录启动。此文档不批准 GPU 用量。没有批准记录时不启动，不把 runbook 的建议值当批准；继续非 GPU 工作。
+按 [V2 BASE 流程](../../recipes/giga-brain07/BASE-v2.md)在已批准的 Docker 或训练环境中确认源码、LoongForge 快照、数据、ckpt、容器环境及正式契约。已挂载的模型资产只读。批准的窗口、次数、GPU 数、墙钟、GPU-hours 和重试上限齐备后，才可在新运行目录启动。此文档不批准 GPU 用量。没有批准记录时不启动，不把 runbook 的建议值当批准；继续非 GPU 工作。
 
 用本次冻结的 BASE 和真实 LoongForge TARGET 跑完短程训练。核对相同样本、训练口径、完成的 optimizer steps 和原始指标。按冻结的 GigaBrain V2 判据验收每个必选步的原始 `total_loss`，并确认两侧的真实产物。旧 V1 或 CPU 结果不能充当本次结果。留一组已知错误和纠正候选的对照；能用已保存的受控证据验证的反例不额外烧 GPU。验收至少一次实际作业的恢复不重提、取消后清理，并把必要的额外用量纳入批准额度。
 

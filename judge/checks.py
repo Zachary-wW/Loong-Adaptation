@@ -138,7 +138,7 @@ def metric_rows(raw: bytes, contract: dict) -> dict[tuple[int, int], Fraction]:
         require(isinstance(values, dict) and required <= values.keys() <= declared.keys(),
                 f"missing required or unknown metrics at {key}")
         require(all(finite_scalar(value) for value in values.values()), f"non-finite or invalid metric at {key}")
-        # After PR-01's finite scalar and strict JSON checks, compare the original
+        # After the finite scalar and strict JSON checks, compare the original
         # decimal tokens without binary subtraction or rounding them to floats.
         try:
             exact = json.loads(line, parse_float=Decimal)["metrics"][metric]
@@ -238,7 +238,7 @@ def evaluate(run: Run, check: str, attempt: Attempt, evidence: Evidence) -> Verd
             except (TaskError, OSError, ValueError) as exc:
                 return Verdict(Status.INCONCLUSIVE,
                                f"protected TARGET evidence failed integrity: {exc}")
-        return Verdict(Status.PASS, "PR-01 freeze, live inputs, collector and candidate snapshot verified")
+        return Verdict(Status.PASS, "freeze, live inputs, collector and candidate snapshot verified")
     deadline = time.monotonic() + run.contract["budget"]["max_wall_seconds"]
     try:
         if check == "numerics":

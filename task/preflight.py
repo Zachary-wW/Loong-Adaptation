@@ -348,7 +348,7 @@ def preflight(task, task_path, output, *, allow_fixture=False):
         contract["gpu_inventory"] = {"uuids": [], "visible_devices": []}
     contract["execution_boundary"] = {
         "mode": "trusted_local_prepare", "os_sandbox": False,
-        "warning": "Declared writes and before/after input digests are checked. This is not OS isolation. Run only owner-reviewed BASE code; production permissions/launcher are PR-03 responsibilities."}
+        "warning": "Declared writes and before/after input digests are checked. This is not OS isolation. Run only owner-reviewed BASE code; production permissions and launcher isolation are outside this check."}
     return contract
 
 

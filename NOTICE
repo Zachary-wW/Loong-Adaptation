@@ -1,0 +1,13 @@
+ModelAdapter-Agent
+Copyright 2026 ModelAdapter-Agent contributors
+
+This product includes domain Skill content derived from the
+`add-embodied-model` project at commit
+16270e6bbea29d967740cbb2303b213e5a7201f7.
+
+The `model-adaptation`, `precision-alignment`, and
+`vla-model-eval-adapter` Skill trees were copied from that source and are
+distributed under the Apache License, Version 2.0.
+
+Source review notes and upstream links are recorded in
+`docs/design/source-review.md` and `skills/README.md`.

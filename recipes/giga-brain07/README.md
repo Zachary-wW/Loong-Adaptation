@@ -1,6 +1,6 @@
 # GigaBrain 0.7：任务准备与训练验证
 
-本手册的命令用于初版的 CPU 准备和 Preflight。初版保留 `target_launch.status: pending_candidate`，不能执行新版训练对照或发布正式回执。新版规则和真跑条件见[实现计划](../../docs/implementation-plan.md)。
+本手册说明如何在一个已经准备好的 Docker 或训练环境中准备 GigaBrain 0.7 的 CPU 样本计划、Preflight 和正式 TARGET 证据。示例路径通过环境变量提供；资产、GPU 和预算由案例环境负责。
 
 ## 运行 CPU 测试
 
@@ -18,16 +18,16 @@ done
 
 ## 在容器内准备运行
 
-在 `2816-docker` 内核对源码压缩包的 SHA-256，然后解压并从源码根目录执行。下列命令使用同一个容器 shell。确认 BASE 与 TARGET 环境、LoongForge checkout 和挂载资产存在。将源码和挂载资产作为只读输入。运行目录需要足够空间保存原始日志和每次训练的 checkpoint。
+在准备好的 Docker 或训练环境中核对源码压缩包的 SHA-256，然后解压并从源码根目录执行。下列命令使用同一个容器 shell。确认 BASE 与 TARGET 环境、LoongForge checkout 和挂载资产存在。将源码和挂载资产作为只读输入。运行目录需要足够空间保存原始日志和每次训练的 checkpoint。
 
 ```sh
 set -eu
-root=/workspace/modeladapter-pr01-giga07
-artifacts=/ssd3/weizhihao/add-embodied-model/artifacts
+root="${MODELADAPTER_DOCKER_ROOT:?set MODELADAPTER_DOCKER_ROOT}"
+artifacts="${MODELADAPTER_ARTIFACTS:?set MODELADAPTER_ARTIFACTS}"
 base_python="$root/envs/base/bin/python"
 target_python="$root/envs/target/bin/python"
 source_config="$root/configs/native_a2d_one_step/config.json"
-run=$(mktemp -d "$root/pr01-accept.XXXXXX")
+run=$(mktemp -d "$root/giga07-run.XXXXXX")
 
 cat > "$run/v31-task.yaml" <<EOF
 model: giga-brain0.7
@@ -36,7 +36,7 @@ base_paths:
   - $artifacts/giga-train
   - $artifacts/giga-datasets
   - $artifacts/giga-models
-transplant_path: /workspace/LoongForge
+transplant_path: $root/LoongForge
 landing_dir: loongforge/embodied
 scope: all
 base_env: $base_python
@@ -48,7 +48,7 @@ EOF
 printf 'RUN=%s\n' "$run"
 ```
 
-绑定程序要求恰好这十个顶层键。旧 V3.1 输入使用 `scope: all`，绑定结果是 `train`；不要把这种兼容行为用在新版任务。仓库中的 [`task.yaml`](task.yaml) 是生成结果的字段模板，不是 V3.1 输入或可直接运行的任务。
+绑定程序要求恰好这十个顶层键。旧 V3.1 输入使用 `scope: all`，绑定结果是 `train`；不要把这种兼容行为用在新版任务。仓库中的 [`task.template.yaml`](task.template.yaml) 是生成结果的字段模板，不是 V3.1 输入或可直接运行的任务。
 
 单步配置引用官方 `giga-brain-0/scripts/train.py` 的 A2D 训练配方。绑定程序检查单卡 ordinal `0`、单步 FP32、batch size 和梯度累积均为 `1`、DataLoader worker 为 `0`，并检查 AdamW 和 WarmupCosineScheduler 设置；这是单步冒烟路径，正式多卡采集走 [`target_collector.py`](target_collector.py)。固定参数见 [`stage_binding.py`](stage_binding.py) 的 `_validate_config`。配置中的权重、数据、PaliGemma Tokenizer 必须与 YAML 一致。FAST 与归一化统计应分别指向 `$artifacts/ckpt/physical-intelligence/fast` 和 `$artifacts/data/agibot-world/AgiBotWorldLerobot/agibot_a2d_norm_stats.json`。原生采集器还会核对 seed `6666`。
 

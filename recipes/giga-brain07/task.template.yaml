@@ -1,4 +1,4 @@
-# Reference for the generated PR-01 contract. This file is not a runnable task.
+# Reference for the generated train contract. This file is not a runnable task.
 # Use README.md to create the V3.1 input and generate a bound contract.
 schema_version: '1'
 task_id: giga-brain07-train

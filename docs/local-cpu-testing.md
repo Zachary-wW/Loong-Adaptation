@@ -1,6 +1,6 @@
 # 本地 CPU 测试
 
-这份指南用于在当前 Mac 或 Linux 开发机上验证初版代码。它不启动 GPU，也不产生正式验收证据。
+这份指南用于在本地 Mac 或 Linux 开发机上验证当前代码。它不启动 GPU，也不产生正式验收证据。
 
 ## 环境
 
@@ -63,11 +63,13 @@ Linux 上可设置 `MODELADAPTER_TEST_BWRAP` 为可信 bubblewrap 的绝对路�
 
 ## GigaBrain CPU 路径
 
-先在 `2816-docker` 中准备真实配置和挂载资产。以下命令在容器内从仓库根目录运行，输出写入新的运行目录。
+先在准备好的 Docker 或 Linux 环境中准备真实配置和挂载资产。以下命令在环境内从仓库根目录运行，输出写入新的运行目录。
 
 ```sh
-run=/ssd3/weizhihao/model_adapter-runs/giga07-cpu-001
-mkdir -p "$run"
+root="${MODELADAPTER_DOCKER_ROOT:-$PWD}"
+artifacts="${MODELADAPTER_ARTIFACTS:-$PWD/artifacts}"
+base_python="$root/envs/base/bin/python"
+run=$(mktemp -d "${TMPDIR:-/tmp}/giga07-cpu-001.XXXXXX")
 
 "$base_python" -B recipes/giga-brain07/collect_sample_plan.py \
   --schema-version 2 \

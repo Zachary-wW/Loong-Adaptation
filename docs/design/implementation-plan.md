@@ -82,7 +82,7 @@ Task 不导入 recipe，不决定模型如何适配。
 
 参考 [ResearchBoost-Agent 的启动方式](https://github.com/DAGroup-PKU/ResearchBoost-Agent/blob/f55512babed53dbe80f81c76eebcbf94b439b44a/goal/clawo/run.sh)，把 Agent 执行、会话和运行状态交给 Clawo。单个 `clawo goal` 不区分适配和精度回修。`train` 由原生 Workflow 的两个 Goal、Verifier 和 Router 构成。用 `clawo serve` 运行服务，用 `clawo workflow show/resume/cancel` 操作同一运行。
 
-[两阶段 CPU 训练](../workflow/README.md#run-both-training-skills-on-cpu)把候选在每道 Gate 固定为只读快照，由 Judge 验证。候选变化后不复用旧回执。只有当前候选的可修复业务 FAIL 才能按预算回到对应 Skill。Workflow 的 CPU 入口仍只产生 `local_fixture` 回执；真实 GPU TARGET 走 Task 的 `target` 命令，并由 Judge 读取受保护证据。生产候选隔离、实作业恢复和集群调度仍待验证。[单 Goal 示例](../workflow/README.md#run-the-native-cpu-goal)和外部绑定候选的分阶段测试仍保留作回归，不是额外的产品入口。
+[两阶段 CPU 训练](../../workflow/README.md#run-both-training-skills-on-cpu)把候选在每道 Gate 固定为只读快照，由 Judge 验证。候选变化后不复用旧回执。只有当前候选的可修复业务 FAIL 才能按预算回到对应 Skill。Workflow 的 CPU 入口仍只产生 `local_fixture` 回执；真实 GPU TARGET 走 Task 的 `target` 命令，并由 Judge 读取受保护证据。生产候选隔离、实作业恢复和集群调度仍待验证。[单 Goal 示例](../../workflow/README.md#run-the-native-cpu-goal)和外部绑定候选的分阶段测试仍保留作回归，不是额外的产品入口。
 
 不新建 Workflow Engine、Scheduler 或通用 JobBackend。GPU 执行和清理由任务运行时或 bench 负责。
 
@@ -188,7 +188,7 @@ GigaBrain 用来验证系统和三个 Skill。它提供：
 
 ### Phase 3：真实 GPU 和正式验收
 
-2026-12-13 状态：真实 GigaBrain BASE/TARGET、支持 GPU 分配列表的 bubblewrap 沙箱和正式 `official_target` Final Contract 已通过（8 卡证据见 `target-formal-v8b` / `judge-v8`）；Clawo 的 GPU 作业调度和中断恢复仍待接入。
+当前状态：真实 GigaBrain BASE/TARGET、支持 GPU 分配列表的 bubblewrap 沙箱和正式 `official_target` Final Contract 已通过 8 卡验证；Clawo 的 GPU 作业调度和中断恢复仍待接入。
 
 交付：
 

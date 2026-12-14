@@ -268,7 +268,7 @@ class JudgeCLI(CliFixture):
             self.assertIn("not current", json.loads(result.stdout)["reason"])
             self.assertFalse((self.slot("data") / "receipt.json").exists())
 
-    def test_pin_run_snapshot_and_pr01_freeze(self):
+    def test_pin_run_snapshot_and_task_freeze(self):
         self.prepare()
         self.judge("integrity")
         self.judge("integrity", "ERROR", env={"MODELADAPTER_RUN_ID": ""})
@@ -322,7 +322,7 @@ class JudgeCLI(CliFixture):
         self.judge(status="ERROR")
         self.assertFalse(marker.exists())
 
-    def test_legacy_freeze_keeps_pr01_meaning(self):
+    def test_legacy_freeze_keeps_v1_meaning(self):
         self.prepare(legacy=True)
         self.judge("numerics", "INCONCLUSIVE")
         self.judge("integrity", "INCONCLUSIVE")

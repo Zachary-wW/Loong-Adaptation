@@ -1,6 +1,6 @@
 # Prepare the GigaBrain 0.7 V2 BASE task
 
-Use this procedure in `2816-docker` to bind the original A2D training recipe to a new V2 task. Verify the source archive SHA-256 before unpacking it. Run from the source root and mount source and assets read-only. The [V1 runbook](README.md) remains the procedure for historical V1 runs.
+Use this procedure in a prepared Docker or training environment to bind the original A2D training recipe to a new V2 task. Verify the source archive SHA-256 before unpacking it. Run from the source root and mount source and assets read-only. The [V1 runbook](README.md) remains the procedure for historical V1 runs.
 
 ## Get the owner inputs
 

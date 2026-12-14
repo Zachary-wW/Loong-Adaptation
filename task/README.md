@@ -19,7 +19,7 @@ The Task result itself has `formal_acceptance: false`; only the Judge can publis
 `task/schema.py` defines string versions `"1"` and `"2"`. Unknown fields and duplicate YAML keys are rejected.
 `training` normalizes to `train`. The frozen stages are `adaptation` and `precision`.
 The unique required checks are `functional`, `data`, `numerics`, `integrity`, and `final_contract`.
-The initial version supports `train` and `training`. Other scopes are planned for Phase 2.
+The current CLI supports `train` and `training`. Other scopes are not exposed by this CLI.
 
 | Field | Meaning |
 | --- | --- |
@@ -209,7 +209,7 @@ This command establishes the protected TARGET evidence path. The checked-in test
 From the repository root, run the v2 round trips and rejection tests:
 
 ```sh
-python3 -B -m unittest discover -s task/tests -t . -p 'test_pr01_v2.py' -v
+python3 -B -m unittest discover -s task/tests -t . -p 'test_task_contract_v2.py' -v
 ```
 
 The tests create independent local inputs and run `scripts/run.sh preflight --task TASK --output NEW_RUN --allow-fixture`, then `scripts/run.sh prepare` with the same arguments, then `scripts/run.sh verify --frozen NEW_RUN`. The collectors run as real CPU subprocesses. The results establish fixture behavior only, not GPU behavior, TARGET equivalence, or formal acceptance.

@@ -16,7 +16,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 STAGE = ROOT / "recipes/giga-brain07/stage_binding.py"
-TEMPLATE = ROOT / "recipes/giga-brain07/task.yaml"
+TEMPLATE = ROOT / "recipes/giga-brain07/task.template.yaml"
 
 CPU_TRAINER = '''
 import os

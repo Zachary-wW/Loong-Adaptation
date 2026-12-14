@@ -1,4 +1,4 @@
-"""Single-writer, complete-or-absent publication of PR-01 frozen records."""
+"""Single-writer, complete-or-absent publication of frozen task records."""
 
 import json
 import os
@@ -39,8 +39,8 @@ def goal(contract, contract_digest):
             "TARGET binding is pending; Runtime must bind the real framework entrypoint, candidate, "
             "environment and effective configuration before formal acceptance. No fixture, Debug result, "
             "or BASE preparation result is a formal PASS.\n\n"
-            "PR-02 owns formal Judge/receipts. PR-03 owns Workflow generation, trusted launcher and isolation. "
-            "Their deferred status in this PR-01 record is not permission to skip final acceptance.\n\n"
+            "Judge and Workflow bindings are recorded separately. Their deferred status in this freeze "
+            "is not permission to skip final acceptance.\n\n"
             "Authoritative expanded contract (do not change rules or BASE; create a new frozen record for changed inputs):\n\n"
             "```json\n" + json.dumps(contract, sort_keys=True, indent=2, ensure_ascii=False) + "\n```\n").encode()
 
@@ -77,8 +77,8 @@ def publish(contract, output):
         (stage / "GOAL.md").write_bytes(goal(contract, contract_digest))
         staged = {"schema_version": contract["schema_version"], "scope": contract["scope"],
                   "stages": contract["stages"], "required_checks": contract["required_checks"],
-                  "judge": {"status": "deferred", "owner": "PR-02", "digest": None},
-                  "workflow": {"status": "deferred", "owner": "PR-03", "digest": None},
+                  "judge": {"status": "deferred", "owner": "judge", "digest": None},
+                  "workflow": {"status": "deferred", "owner": "workflow", "digest": None},
                   "target_launch": contract["target_launch"]}
         (stage / "staged-inputs.json").write_bytes(canonical(staged))
         tools = tool_manifest()

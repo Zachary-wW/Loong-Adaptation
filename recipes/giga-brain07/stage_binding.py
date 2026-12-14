@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Generate an owner-bound PR-01 GigaBrain 0.7 task.
+"""Generate an owner-bound GigaBrain 0.7 train task.
 
 ``--task`` reads the strict ten-key V3.1 owner input while preserving that file
-and its ``scope: all`` intent; the generated contract is the narrower PR-01
+and its ``scope: all`` intent; the generated contract is the narrower
 ``scope: train`` task.  Without ``--task``, the legacy artifact-root CLI remains
 available.  The command does not execute training.  A caller-supplied sample
 plan is mandatory: staging must never invent an expected dataset sample identity.
+The legacy defaults are portable: ``MODELADAPTER_ARTIFACTS`` and
+``MODELADAPTER_DOCKER_ROOT`` override the repository-relative ``artifacts`` and
+``workspace`` roots, and the explicit CLI flags still take precedence.
 """
 
 from __future__ import annotations
@@ -36,11 +39,11 @@ from task.schema import validate
 from recipe_v2 import MAX_BASE_RUNS, Window, provenance, strict_json
 
 
-TEMPLATE_PATH = Path(__file__).with_name("task.yaml")
+TEMPLATE_PATH = Path(__file__).with_name("task.template.yaml")
 FSDP2_LAUNCHER = Path(__file__).with_name("launch_fsdp2.py")
 CUDA_INCLUDE = Path("/usr/local/cuda/include")
-ARTIFACTS = Path("/ssd3/weizhihao/add-embodied-model/artifacts")
-DOCKER_ROOT = Path("/workspace/modeladapter-pr01-giga07")
+ARTIFACTS = Path(os.environ.get("MODELADAPTER_ARTIFACTS", "artifacts"))
+DOCKER_ROOT = Path(os.environ.get("MODELADAPTER_DOCKER_ROOT", "workspace"))
 MODEL_ROOT = ARTIFACTS / "giga-brain-0"
 TRAIN_ROOT = ARTIFACTS / "giga-train"
 DATASETS_ROOT = ARTIFACTS / "giga-datasets"
@@ -76,7 +79,7 @@ RECIPE_BASE_NAMES = ("giga-brain-0", "giga-train", "giga-datasets", "giga-models
 
 @dataclass(frozen=True)
 class TaskSources:
-    """Owner-supplied V3.1 paths retained lexically in the PR-01 contract."""
+    """Owner-supplied V3.1 paths retained lexically in the train contract."""
 
     base_paths: tuple[Path, ...]
     transplant_path: Path
@@ -752,7 +755,7 @@ def build_task(
         "checkpoint": _binding(sources.checkpoint, sources.checkpoint.name, digest=False),
         "tokenizer": _binding(sources.tokenizer, sources.tokenizer.name, digest=False),
         "config": _binding(staged_config, "native_a2d_one_step-bound", digest=False),
-        "probe": _binding(staged_probe, "pr01-native-giga07-probe-bound", digest=False),
+        "probe": _binding(staged_probe, "native-giga07-probe-bound", digest=False),
     }
     # Keep the official native script separate from the collector.  The probe
     # receives exactly --config/--entrypoint/--output and invokes this script.
@@ -766,7 +769,7 @@ def build_task(
         "base_paths": [_binding(path, digest=False) for path in sources.base_paths] + [
             _binding(artifacts / "envs/gb0_shims", digest=False),
             _binding(asset_bundle, "native-giga07-bound-assets"),
-            _binding(stage_root, "pr01-bound-probe-root"),
+            _binding(stage_root, "bound-probe-root"),
         ],
         "transplant_path": str(sources.transplant_path),
         "landing_dir": sources.landing_dir,

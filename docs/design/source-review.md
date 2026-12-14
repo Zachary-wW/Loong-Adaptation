@@ -1,6 +1,6 @@
 # 参考源码与探针记录
 
-本文记录固定上游源码和历史探针，不是本项目的正式验收证据。V3.1 为历史设计参考，当前范围见[训练实现计划](implementation-plan.md)，运行条件见 [GigaBrain 手册](../recipes/giga-brain07/README.md)。
+本文记录固定上游源码和历史探针，不是本项目的正式验收证据。V3.1 为历史设计参考，当前范围见[训练实现计划](implementation-plan.md)，运行条件见 [GigaBrain 手册](../../recipes/giga-brain07/README.md)。
 
 | 参考项目 | 固定提交 | 用法 |
 | --- | --- | --- |
@@ -11,11 +11,11 @@
 
 ## RBA 的冻结与数值验收
 
-RBA 先跑可复现的基线，再冻结验收。其 `goal/clawo/run.sh` 把 Judge 文件摘要带入 Contract 参数，`accept.py` 验收后可追加真实训练路径检查。这些做法对应 PR-01 和 PR-02 的冻结和候选绑定。RBA 的性能门槛和统计规则依据同框架优化任务，本项目需要冻结跨框架训练语义、参数映射和判定规则。仓库根目录未发现许可证文件，采用方法参考。直接复用代码前核对授权。 [方法文档](https://github.com/DAGroup-PKU/ResearchBoost-Agent/blob/f55512babed53dbe80f81c76eebcbf94b439b44a/docs/methodology.md) · [Contract 构建](https://github.com/DAGroup-PKU/ResearchBoost-Agent/blob/f55512babed53dbe80f81c76eebcbf94b439b44a/goal/clawo/run.sh) · [数值工具](https://github.com/DAGroup-PKU/ResearchBoost-Agent/tree/f55512babed53dbe80f81c76eebcbf94b439b44a/numerics)
+RBA 先跑可复现的基线，再冻结验收。其 `goal/clawo/run.sh` 把 Judge 文件摘要带入 Contract 参数，`accept.py` 验收后可追加真实训练路径检查。这些做法对应本项目的冻结和候选绑定流程。RBA 的性能门槛和统计规则依据同框架优化任务，本项目需要冻结跨框架训练语义、参数映射和判定规则。仓库根目录未发现许可证文件，采用方法参考。直接复用代码前核对授权。 [方法文档](https://github.com/DAGroup-PKU/ResearchBoost-Agent/blob/f55512babed53dbe80f81c76eebcbf94b439b44a/docs/methodology.md) · [Contract 构建](https://github.com/DAGroup-PKU/ResearchBoost-Agent/blob/f55512babed53dbe80f81c76eebcbf94b439b44a/goal/clawo/run.sh) · [数值工具](https://github.com/DAGroup-PKU/ResearchBoost-Agent/tree/f55512babed53dbe80f81c76eebcbf94b439b44a/numerics)
 
 ## Clawo 的能力和集成边界
 
-- Workflow 节点恢复采用至少一次执行。Goal 节点支持传入 `threadId` 和从检查点恢复。跨阶段线程交接和回退由 PR-03、PR-04 联验。 [Workflow 参考](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/skills/references/workflow.md)
+- Workflow 节点恢复采用至少一次执行。Goal 节点支持传入 `threadId` 和从检查点恢复。跨阶段线程交接和回退由 Workflow 集成测试覆盖。 [Workflow 参考](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/skills/references/workflow.md)
 - Command Check 默认按 `exit == 0` 判定。Router 可读取节点成败和成功节点的结构化输出。命令的非零退出会使该 Check 失败，领域状态需通过正式回执传递。 [Command Check](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/src/verify/runner.ts#L93-L115) · [Router 条件](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/skills/references/workflow.md#routing-is-not-an-expression-language)
 - Contract Fingerprint 记录命令及其参数等声明。Judge、Runner、Probe 与环境内容的摘要由任务冻结逻辑固定。 [Fingerprint 定义](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/skills/references/verification.md#L343-L362)
 
@@ -32,9 +32,9 @@ RBA 先跑可复现的基线，再冻结验收。其 `goal/clawo/run.sh` 把 Jud
 | 阶段 Verifier PASS 后跳过最终 Verifier，最后运行 Agent 夹具 | failed | unverified | 缺失 |
 | 最终命令 exit 1，随后阶段 Verifier PASS | failed | refuted | false |
 
-跳过最终 Verifier 的三个运行都报告 `the workflow declares an acceptance contract, but the run ended without running it`。最后运行阶段 Verifier 的场景保留了 `outcome=verified`。集成方需要核对最终运行状态、Final Contract 判定和当前候选的正式 `accept` 回执。PR-03 在部署拟用版本上通过 HTTP 提交相同场景并复测，固定实际包版本和校验值。 [上游完成条件](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/skills/references/workflow.md#completion)
+跳过最终 Verifier 的三个运行都报告 `the workflow declares an acceptance contract, but the run ended without running it`。最后运行阶段 Verifier 的场景保留了 `outcome=verified`。集成方需要核对最终运行状态、Final Contract 判定和当前候选的正式 `accept` 回执。部署前需通过 HTTP 提交相同场景并复测，固定实际包版本和校验值。 [上游完成条件](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/skills/references/workflow.md#completion)
 
-另用阶段 Verifier 失败、inline 路由谓词和原生 Router 做了分支探针。谓词夹具对业务 FAIL 返回 0，对 ERROR 和 NOT_RUN 返回 1。只有 FAIL 进入修复节点，三个用例最终都因 run-level Contract 失败而结束。正式回执的权限、身份绑定和长流程重放仍由 PR-03 验证。 [Router 实现](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/src/kernel/nodes/router.ts) · [启动接口](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/src/embedded-server.ts#L1396-L1409)
+另用阶段 Verifier 失败、inline 路由谓词和原生 Router 做了分支探针。谓词夹具对业务 FAIL 返回 0，对 ERROR 和 NOT_RUN 返回 1。只有 FAIL 进入修复节点，三个用例最终都因 run-level Contract 失败而结束。正式回执的权限、身份绑定和长流程重放仍需生产环境验证。 [Router 实现](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/src/kernel/nodes/router.ts) · [启动接口](https://github.com/Enderfga/claw-orchestrator/blob/0bcd690ddfa4f67ad89a09f88ce47dbf264c982f/src/embedded-server.ts#L1396-L1409)
 
 ## 现有 Skill 和 LoongForge 工具
 
