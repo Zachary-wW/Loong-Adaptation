@@ -104,7 +104,7 @@ receipts/<candidate_id>/<check_id>/<attempt_id>/receipt.json
 
 这份记录可从归档 JSON、YAML、JSONL、文本补丁和摘要中回放。回放不执行训练，也不导入证据包代码。
 
-当前交付记录的结论是 `BLOCKED`，当前验收是 `NOT_PROVEN`。原因包括归档没有提供与 TARGET 配对的完整候选快照、88 个冻结文件不在归档包内、TARGET 外部来源不可读取，以及本次记录没有提供可验证的 BASE 树到候选快照 linkage。CLI 支持显式 `--baseline` 与 `--snapshot` linkage，但这不会补造归档缺失的输入。历史 PASS 不能被改写成当前验收。
+当前交付记录的结论是 `BLOCKED`，当前验收是 `NOT_PROVEN`。原因包括归档没有提供与 TARGET 配对的完整候选快照、88 个冻结文件不在归档包内、TARGET 外部来源不可读取，以及归档缺少初始 LoongForge 工作树的回执绑定。新运行的 `--baseline` 和 `--snapshot` 分别对应适配前、验收时的 TARGET 快照，交付会核对补丁应用后的内容和可执行位。历史 PASS 不能被改写成当前验收。
 
 历史数据探针只验证了 rank 0。归档中的 `samples.json` 和 `effective.json` 含有从契约复制的计划值，不能证明所有训练进程实际使用了这些样本和配置。非 rank 0 的指标来自保留六位小数的训练日志。覆盖范围只有 A2D 训练。Eval、性能、长训和断点恢复没有由该结果验证。
 

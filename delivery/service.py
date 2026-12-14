@@ -194,35 +194,38 @@ def _linkage_payload(
     sources: EvidenceSources,
     patch: Any,
     snapshot: dict[str, Any] | None,
+    baseline_digest: str | None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    if sources.baseline is None or snapshot is None:
+    if sources.baseline is None or snapshot is None or baseline_digest is None:
         missing = []
+        if baseline_digest is None:
+            missing.append("Judge baseline_snapshot_digest")
         if sources.baseline is None:
             missing.append("--baseline")
         if snapshot is None:
             missing.append("--snapshot")
-        message = f"缺少 {' 和 '.join(missing)}，无法从 BASE 应用补丁并与已验证候选快照比对。"
+        message = f"缺少 {' 和 '.join(missing)}，无法核对初始工作树和补丁结果。"
         return (
             {"status": "NOT_PROVEN", "basis": message},
             {"code": "patch_linkage_not_proven", "message": message},
         )
     if patch.blockers:
-        message = "候选补丁未通过静态检查，未执行 BASE → patch → snapshot 链接验证。"
+        message = "候选补丁未通过静态检查，未在初始工作树副本上验证补丁。"
         return (
             {"status": "NOT_PROVEN", "basis": message},
             {"code": "patch_linkage_not_proven", "message": message},
         )
     try:
-        actual = apply_and_fingerprint(sources.baseline, sources.patch)
+        actual, normalized = apply_and_fingerprint(sources.baseline, patch.data, baseline_digest)
     except DeliveryError as exc:
-        message = f"BASE → patch → snapshot 链接无法安全验证: {exc}"
+        message = f"无法验证初始工作树与补丁结果（{exc}）"
         return (
             {"status": "NOT_PROVEN", "basis": message},
             {"code": "patch_linkage_not_proven", "message": message},
         )
     expected = snapshot["fingerprint"]
-    if actual != expected:
-        message = "在 BASE 临时副本应用补丁后的内容指纹与已验证候选快照不一致。"
+    if actual != expected or normalized != snapshot["normalized_digest"]:
+        message = "补丁应用后的内容或可执行位与已验证候选快照不一致。"
         return (
             {
                 "status": "MISMATCH",
@@ -232,10 +235,11 @@ def _linkage_payload(
             },
             {"code": "patch_linkage_not_proven", "message": message},
         )
-    basis = "已在 BASE 临时副本应用候选补丁，结果内容指纹与已验证候选快照一致。"
+    basis = "已核对初始工作树摘要，补丁应用后的内容和可执行位与候选快照一致。"
     return (
         {
             "status": "PASS",
+            "baseline_snapshot_digest": baseline_digest,
             "basis": basis,
             "result_fingerprint": actual,
             "snapshot_fingerprint": expected,
@@ -285,7 +289,7 @@ def _build_payload(
     sources: EvidenceSources,
     metadata_path: Path | None,
     now_value: str | None,
-) -> tuple[dict[str, Any], list[Path]]:
+) -> tuple[dict[str, Any], bytes]:
     now = parse_now(now_value)
     metadata_path = metadata_path or sources.metadata
     metadata = load_metadata(metadata_path)
@@ -296,7 +300,8 @@ def _build_payload(
     judge = load_judge(sources.judge_run, frozen, target, comparison, now)
     patch = inspect_patch(sources.patch, frozen.contract["write_paths"])
     snapshot = _snapshot_payload(sources, target, judge)
-    patch_linkage, linkage_blocker = _linkage_payload(sources, patch, snapshot)
+    patch_linkage, linkage_blocker = _linkage_payload(
+        sources, patch, snapshot, judge.record.get("baseline_snapshot_digest"))
 
     touched = [*frozen.touched, *target.touched, *judge.touched, sources.patch]
     blockers: list[dict[str, Any]] = []
@@ -506,7 +511,7 @@ def _build_payload(
             ),
         },
     }
-    return payload, touched
+    return payload, patch.data
 
 
 def _dedupe_records(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -573,7 +578,7 @@ def _publish_payload(
     metadata_path: Path | None,
     now: str | None,
 ) -> dict[str, Any]:
-    payload, _touched = _build_payload(sources, metadata_path, now)
+    payload, patch_bytes = _build_payload(sources, metadata_path, now)
     delivery_id = _delivery_id(payload)
     payload["delivery_id"] = delivery_id
     content = {
@@ -581,7 +586,7 @@ def _publish_payload(
         "report/adaptation-report.json": render.report_json(payload),
         "report/loss-comparison.csv": render.loss_csv(payload).encode("utf-8"),
         "report/loss-comparison.svg": render.loss_svg(payload).encode("utf-8"),
-        "code/adaptation.patch": read_bytes(sources.patch, maximum=32 * 1024 * 1024),
+        "code/adaptation.patch": patch_bytes,
         "changes.md": render.changes_markdown(payload).encode("utf-8"),
         "pr-description.md": render.pr_description(payload).encode("utf-8"),
     }

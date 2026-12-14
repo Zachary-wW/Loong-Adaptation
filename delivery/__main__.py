@@ -16,7 +16,7 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--metadata", type=Path, help="review metadata JSON")
     parser.add_argument("--now", help="ISO-8601 replay time with timezone")
     parser.add_argument("--snapshot", type=Path, help="optional current candidate snapshot")
-    parser.add_argument("--baseline", type=Path, help="BASE tree before applying --patch")
+    parser.add_argument("--baseline", type=Path, help="initial TARGET workspace snapshot before adaptation")
 
 
 def parser() -> argparse.ArgumentParser:

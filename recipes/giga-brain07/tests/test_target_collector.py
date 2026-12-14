@@ -563,6 +563,19 @@ class TargetCaptureTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
+    def test_launcher_environment(self):
+        env = {target_capture.OBSERVATION_ENV: str(self.root), "RANK": "7", "WORLD_SIZE": "8"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            capture = target_capture.TargetCapture.from_environment(
+                {**self.training, "world_size": 8}, {"checkpoint": self.asset})
+            self.assertEqual((capture.rank, capture.world_size), (7, 8))
+        for name, value in (("RANK", " 0"), ("WORLD_SIZE", "1.0"), ("RANK", "8"),
+                            ("WORLD_SIZE", "0"), ("WORLD_SIZE", "9")):
+            with self.subTest(name=name, value=value), mock.patch.dict(os.environ, {**env, name: value}):
+                with self.assertRaises(target_capture.TargetCaptureError):
+                    target_capture.TargetCapture.from_environment(
+                        {**self.training, "world_size": 8}, {"checkpoint": self.asset})
+
     def test_attach_observes_forward_backward_and_completed_optimizer(self) -> None:
         calls = []
         optimizer = mock.Mock()

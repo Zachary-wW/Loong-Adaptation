@@ -12,6 +12,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from task.preflight import sha256_file
 from task.schema import fields, integer, require, text
 
 
@@ -39,6 +40,7 @@ class Provisioning:
     judge: Role
     launcher: Path
     isolation: str = ISOLATION
+    launcher_sha256: str | None = None
 
 
 def _require(condition: bool, reason: str) -> None:
@@ -58,7 +60,8 @@ def load_manifest(path: Path) -> Provisioning:
         raise ExecutionNotReady(f"cannot read execution provisioning: {exc}") from exc
     try:
         fields(document, "execution provisioning",
-               ("schema_version", "isolation", "operator_uid", "roles", "launcher"))
+               ("schema_version", "isolation", "operator_uid", "roles", "launcher"),
+               ("launcher_sha256",))
         require(document["schema_version"] == MANIFEST_VERSION,
                 "unsupported execution provisioning schema_version")
         require(document["isolation"] == ISOLATION,
@@ -87,7 +90,11 @@ def load_manifest(path: Path) -> Provisioning:
                 "execution roles require distinct UIDs")
         require(len({role.gid for role in roles.values()}) == len(roles),
                 "execution roles require distinct GIDs")
-        return Provisioning(operator, launcher=launcher,
+        if "launcher_sha256" in document:
+            expected = text(document["launcher_sha256"], "launcher_sha256")
+            require(len(expected) == 64 and set(expected) <= set("0123456789abcdef"),
+                    "invalid launcher_sha256")
+        return Provisioning(operator, launcher=launcher, launcher_sha256=document.get("launcher_sha256"),
                             isolation=document["isolation"], **roles)
     except Exception as exc:
         if isinstance(exc, ExecutionNotReady):
@@ -151,6 +158,9 @@ def check_readiness(provisioning: Provisioning, *, process_role: str) -> None:
         _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) in (0o550, 0o750)
                  and (info.st_uid, info.st_gid) == (operator, provisioning.launch.gid),
                  "launcher must be an operator-owned executable with access restricted to the launch group")
+        if provisioning.launcher_sha256 is not None and process_role == "launch":
+            _require(sha256_file(provisioning.launcher) == provisioning.launcher_sha256,
+                     "launcher digest changed")
     except (OSError, UnicodeError) as exc:
         raise ExecutionNotReady(f"cannot inspect execution boundary: {exc}") from exc
 

@@ -39,6 +39,13 @@ def _integer(value: Any, source: str, *, minimum: int | None = None) -> int:
     return value
 
 
+def _env_integer(name: str, default: str) -> int:
+    raw = os.environ.get(name, default)
+    if not raw.isascii() or not raw.isdecimal() or len(raw) > 20:
+        raise TargetCaptureError(f"{name} must be a decimal integer")
+    return int(raw)
+
+
 def _raw_loss(value: Any) -> int | float:
     if hasattr(value, "detach"):
         value = value.detach()
@@ -206,15 +213,17 @@ class TargetCapture:
     ) -> None:
         self.output = Path(output_dir)
         self.rank = _integer(
-            os.environ.get("RANK", "0") if rank is None else rank,
+            _env_integer("RANK", "0") if rank is None else rank,
             "rank",
             minimum=0,
         )
         self.world_size = _integer(
-            os.environ.get("WORLD_SIZE", "1") if world_size is None else world_size,
+            _env_integer("WORLD_SIZE", "1") if world_size is None else world_size,
             "world_size",
             minimum=1,
         )
+        if _integer(training.get("world_size"), "training.world_size", minimum=1) != self.world_size:
+            raise TargetCaptureError("training.world_size differs from launcher world_size")
         if self.rank >= self.world_size:
             raise TargetCaptureError(
                 f"rank {self.rank} is outside world_size {self.world_size}"

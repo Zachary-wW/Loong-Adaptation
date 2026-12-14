@@ -27,6 +27,7 @@ Runtime owns `<root>/runs/<run_id>/run.json`, `collector.py`, and `snapshots/<ca
 | `mode` | `"local_fixture"` or `"official_target"`. A fixture freeze must declare `local_fixture` and zero GPUs. An `official_target` freeze must declare `official_base` and a positive GPU budget. |
 | `frozen`, `freeze_digest` | Canonical absolute Task freeze directory and trusted SHA-256 of `freeze.json`. Do not learn this digest from candidate storage. |
 | `judge_digest`, `workflow_digest` | SHA-256 values for the active Judge and Runtime workflow. Use `judge.bindings.judge_digest()` for the Judge source digest. The workflow digest is an opaque Runtime assertion. |
+| `baseline_snapshot_digest` | Managed formal runs bind the initial TARGET snapshot before the first Goal. This stable field participates in the receipt's `run_binding_digest` across repairs. Legacy runs can omit it, which blocks delivery readiness. |
 | `collector` | Exactly `sha256` of `collector.py` and positive integer `timeout_seconds` no greater than the frozen wall budget. |
 | `expected` | Nonempty strings for `registry`, `schema`, `dataset`, `model`, `trainer`, `builder`, and `sampler`. Runtime supplies the approved identities. |
 | `current_candidate` | Exactly `candidate_id` and `snapshot_digest`. Compute the latter with `judge.bindings.snapshot_digest(snapshot_path)`. The manifest hashes relative paths, directory modes, and file modes, sizes, and bytes. It rejects Git metadata, symlinks, hard-linked files, and special files. |

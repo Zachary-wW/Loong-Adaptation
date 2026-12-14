@@ -36,7 +36,7 @@ def task_fingerprint(root: Path) -> str:
     return digest(sorted(entries))
 
 
-def judge_snapshot_digest(root: Path) -> str:
+def judge_snapshot_digest(root: Path, *, normalize: bool = False) -> str:
     root = root.resolve(strict=True)
     manifest: dict[str, Any] = {}
     for path in _files(root):
@@ -52,6 +52,11 @@ def judge_snapshot_digest(root: Path) -> str:
                 "size": len(data),
                 "mode": stat.S_IMODE(info.st_mode),
             }
+    if normalize:
+        # Match the protected modes assigned by workflow.candidate.snapshot_manifest.
+        for entry in manifest.values():
+            entry["mode"] = (0o700 if entry["kind"] == "directory" else
+                             0o500 if entry["mode"] & 0o111 else 0o400)
     return digest(manifest)
 
 
@@ -60,4 +65,5 @@ def verify_snapshot(root: Path, *, target_fingerprint: str, judge_snapshot: str)
     snapshot_digest = judge_snapshot_digest(root)
     require(fingerprint == target_fingerprint, "candidate snapshot fingerprint differs from TARGET")
     require(snapshot_digest == judge_snapshot, "candidate snapshot digest differs from Judge run")
-    return {"fingerprint": fingerprint, "snapshot_digest": snapshot_digest}
+    return {"fingerprint": fingerprint, "snapshot_digest": snapshot_digest,
+            "normalized_digest": judge_snapshot_digest(root, normalize=True)}

@@ -227,6 +227,16 @@ class TargetPublicationTests(TargetFixture):
         self.assertIn("already exists", result.stderr)
         self.assertEqual(tree_hash(target), before)
 
+    def test_expired_bridge_deadline_prevents_launch(self):
+        self.prepare_freeze()
+        self.make_candidate()
+        marker = self.root / "must-not-run"
+        self.write_binding(self.make_collector(marker), self.make_bwrap())
+        result = self.run_target(expected=2, env={"MODELADAPTER_TARGET_DEADLINE": "1"})
+        self.assertIn("budget exhausted before GPU guard", result.stderr)
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.root / "target-evidence").exists())
+
     def test_busy_gpu_guard_blocks_publication(self):
         self.prepare_freeze()
         self.make_candidate()

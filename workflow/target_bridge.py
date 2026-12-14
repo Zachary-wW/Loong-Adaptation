@@ -58,6 +58,11 @@ def provisioning(path):
     except execution.ExecutionNotReady as exc:
         require(False, str(exc))
     launcher = _path(str(manifest.launcher), "execution provisioning launcher")
+    launcher_digest = manifest.launcher_sha256
+    if launcher_digest is None or os.access(launcher, os.R_OK):
+        actual = sha256_file(launcher)
+        require(launcher_digest in (None, actual), "launcher digest changed")
+        launcher_digest = actual
     roles = {
         name: {"uid": getattr(manifest, name).uid, "gid": getattr(manifest, name).gid,
                "directory": str(getattr(manifest, name).directory)}
@@ -69,7 +74,7 @@ def provisioning(path):
         "operator_uid": manifest.operator_uid,
         "roles": roles,
         "launcher": str(launcher),
-        "launcher_sha256": sha256_file(launcher),
+        "launcher_sha256": launcher_digest,
         "sha256": sha(source.read_bytes()),
     }
 
@@ -77,7 +82,9 @@ def provisioning(path):
 def configure(value):
     """Validate and freeze the bridge configuration before any Clawo submission."""
     fields(value, "target_bridge", ("argv", "provisioning", "evidence_root"),
-           ("files", "timeout_seconds"))
+           ("files", "timeout_seconds", "transport"))
+    transport = value.get("transport", "path")
+    require(transport in ("path", "stdio"), "invalid target bridge transport")
     executable, files = _command(value["argv"], value.get("files", []))
     source = _path(value["provisioning"], "target_bridge.provisioning")
     manifest = provisioning(source)
@@ -89,6 +96,7 @@ def configure(value):
                       "target_bridge.timeout_seconds", 1)
     result = {
         "protocol": PROTOCOL,
+        "transport": transport,
         "argv": value["argv"],
         "files": files,
         "provisioning": str(source),
@@ -107,6 +115,7 @@ def verify(binding):
     require(isinstance(value, dict), "formal Workflow lacks a trusted TARGET bridge")
     normalized = configure({
         "argv": value.get("argv"),
+        "transport": value.get("transport"),
         "files": list((value.get("files") or {}).keys()),
         "provisioning": value.get("provisioning"),
         "evidence_root": value.get("evidence_root"),

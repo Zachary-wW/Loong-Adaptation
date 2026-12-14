@@ -40,12 +40,12 @@ class Attempts:
         require(seconds > 0, "workflow wall budget exhausted")
         return seconds
 
-    def _command(self, argv, *, scheduler=False, timeout=None):
+    def _command(self, argv, *, scheduler=False, timeout=None, stdin=None, stdout=subprocess.PIPE):
         env = {"PATH": os.defpath, "LANG": "C.UTF-8", "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
                "MODELADAPTER_JUDGE_ROOT": self.b["root"], "MODELADAPTER_RUN_ID": self.b["run_id"]}
         cwd = self.b["tool_cwd"] if scheduler else Path(self.b["entry"]).parent.parent
         limit = min(self._remaining(), timeout or 10) if scheduler else self._remaining()
-        return subprocess.run(argv, cwd=cwd, env=env, timeout=limit, capture_output=True,
+        return subprocess.run(argv, cwd=cwd, env=env, timeout=limit, stdin=stdin, stdout=stdout, stderr=subprocess.PIPE,
                               text=True, errors="replace")
 
     def _scheduler(self, op, job):

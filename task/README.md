@@ -189,6 +189,8 @@ Both list lengths must equal the frozen `budget.gpus` and `training.world_size`.
 `repetitions.functional` and `repetitions.data` are exactly one. `repetitions.numerics` must equal the frozen `comparison.target_repetitions`.
 The candidate ID is an owner-assigned identity and is bound to the candidate tree by both `path` and `sha256`.
 
+The Task uses the smaller of the frozen wall limit and GPU seconds divided by allocated GPUs. The [Workflow bridge](../workflow/README.md#formal-target-workflow) also supplies `MODELADAPTER_TARGET_DEADLINE` as an absolute Unix timestamp to shorten the window to the remaining allowance. The supervisor enforces that cutoff independently of Workflow polling. Standalone callers must account for previous allocations themselves.
+
 Before the collector runs, `task.runner.check_gpu_launch` writes `gpu-guard.json` and rejects busy, mismapped, or undersized GPUs.
 The collector runs in `task.gpu_sandbox.GpuSandbox` with every selected `/dev/nvidia<N>` and auxiliary NVIDIA control nodes.
 The snapshot, collector, contract, and assets are read-only; only the run output is writable. Networking, PID, IPC, and UTS namespaces are unshared. A fresh `/proc` is mounted for the unshared PID namespace.

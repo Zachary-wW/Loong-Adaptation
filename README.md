@@ -158,7 +158,7 @@ CPU 夹具回执始终带 `evidence_kind: local_fixture` 和 `formal_acceptance:
 
 ## Workflow 与 Judge 命令
 
-启动、查询和恢复同一 Clawo run。
+零 GPU 夹具使用 `local_fixture`。正式训练需要 v2 `official_base` 冻结、独立身份和 [TARGET bridge 配置](workflow/README.md#formal-target-workflow)。分用户部署使用 `transport: stdio`，Judge 和 launch 分别保管私有证据。启动、查询和恢复时使用同一个绝对路径 `RUN_ROOT` 和同一个 run ID。
 
 ```sh
 python3 -m workflow start \
@@ -196,13 +196,15 @@ python3 -m delivery export \
   --target TARGET_EVIDENCE_DIR \
   --judge-run JUDGE_RUN_DIR \
   --patch CANDIDATE.patch \
-  --baseline BASE_TREE \
+  --baseline INITIAL_TARGET_SNAPSHOT \
   --snapshot CANDIDATE_SNAPSHOT \
   --metadata REVIEW_METADATA.json \
   --output delivery-001
 ```
 
-`--snapshot PATH` 用于核对完整候选快照与 TARGET 指纹、Judge snapshot digest。`--baseline PATH` 与 `--snapshot PATH` 同时提供时，CLI 会在 BASE 的临时副本中应用 `--patch`，重新计算内容指纹并与候选快照比较。这个 linkage 或完整快照缺失时，报告会保持 `BLOCKED`，不能标记为 `READY`。
+`--baseline` 指适配开始前的 LoongForge 工作树快照，`--frozen` 提供原生 BASE 证据。正式 Workflow 将初始摘要写入 `run.json.baseline_snapshot_digest` 并绑定到 Judge 回执。可从同一 Judge run 的 `snapshots/c-<baseline_snapshot_digest>/` 取得初始快照，从 `snapshots/<current_candidate.candidate_id>/` 取得 `--snapshot`。
+
+交付时先校验初始摘要，再在临时副本中应用补丁，核对文件内容、路径和可执行位。完整候选还须匹配 TARGET 指纹及 Judge 快照摘要。旧记录缺少起点摘要时仍可回放，交付状态保持 `BLOCKED`。
 
 ## 接入新模型
 

@@ -87,6 +87,8 @@ def prepare_candidate(directory, binding, task, collector, expected, sandbox):
          "workflow_digest": binding["workflow_digest"], "expected": expected,
          "collector": {"sha256": sha(path.read_bytes()), "timeout_seconds": binding["collector_timeout"]},
          "current_candidate": current, "attempts": {},
+         **({"baseline_snapshot_digest": current["snapshot_digest"]}
+            if binding["evidence_kind"] == TARGET else {}),
          **({"cpu_sandbox": sandbox} if sandbox is not None else {})})
     binding["workspace_baseline"] = baseline
     binding["write_paths"] = task["write_paths"]
@@ -135,6 +137,8 @@ def start(args, directory):
                     "formal Workflow requires an explicit target_bridge configuration")
             bridge = configure_target_bridge(config["target_bridge"])
             binding["target_bridge"] = bridge
+            if bridge["transport"] == "stdio":
+                binding["shared_collector"] = str(collector)
             protected.extend(Path(path).resolve() for path in bridge["files"])
             protected.append(Path(bridge["provisioning"]))
             evidence_root = Path(bridge["evidence_root"])

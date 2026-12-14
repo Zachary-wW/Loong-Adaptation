@@ -27,6 +27,15 @@ class TargetJobsTests(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, "lowered gpu_seconds"):
             TargetJobs._merge(job, row(gpu=1, wall=3))
 
+    def test_omitted_wall_counter_preserves_high_water_mark(self):
+        job = row(wall=10)
+        partial = row(gpu=2)
+        del partial["budget"]["wall_seconds"]
+        TargetJobs._merge(job, partial)
+        self.assertEqual(job["budget"]["wall_seconds"], 10)
+        with self.assertRaisesRegex(Blocked, "lowered wall_seconds"):
+            TargetJobs._merge(job, row(gpu=3, wall=2))
+
     def test_progressing_counters_merge(self):
         job = {"job_id": "job-1", "status": "running", "cleaned": False,
                "budget": {"gpu_seconds": 1, "wall_seconds": 1}}

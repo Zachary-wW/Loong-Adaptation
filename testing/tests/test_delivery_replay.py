@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 from delivery.errors import DeliveryError
+from delivery.evidence import _task_contract
 from delivery.io import canonical, digest, identity
 from delivery.service import export, replay
 from delivery.snapshot import judge_snapshot_digest, task_fingerprint
@@ -284,7 +285,7 @@ class DeliveryFixture:
         self.target_record = record
         self.metrics = self.target_values
 
-    def _create_judge(self):
+    def _create_judge(self, *, legacy=False):
         record = {
             "schema_version": "1",
             "task_id": self.task["task_id"],
@@ -318,6 +319,8 @@ class DeliveryFixture:
                 "candidate_fingerprint": self.target_record["candidate_fingerprint"],
             },
         }
+        if not legacy:
+            record["baseline_snapshot_digest"] = judge_snapshot_digest(self.baseline, normalize=True)
         run_binding = digest(record)
         candidate = {
             "candidate_id": self.target_record["candidate_id"],
@@ -603,6 +606,43 @@ class DeliveryReplayTests(unittest.TestCase):
             {row["code"] for row in payload["blockers"]},
         )
 
+    def test_reject_alternate_start_even_when_partial_patch_reaches_candidate(self):
+        fixture = self.fixture()
+        (fixture.baseline / "src").mkdir()
+        (fixture.baseline / "src/module.py").write_text("value = 1\n")
+        fixture.patch.write_text("diff --git a/src/module.py b/src/module.py\n"
+                                 "--- a/src/module.py\n+++ b/src/module.py\n"
+                                 "@@ -1 +1,2 @@\n value = 1\n+other = 2\n")
+        self.assert_blocked_linkage(fixture, "initial workspace")
+
+    def test_executable_drift_blocks_delivery(self):
+        fixture = self.fixture()
+        fixture.patch.write_bytes(fixture.patch.read_bytes().replace(b"100644", b"100755"))
+        self.assert_blocked_linkage(fixture, "可执行位")
+
+    def test_unbound_historical_baseline_cannot_prove_linkage(self):
+        fixture = self.fixture()
+        fixture._create_judge(legacy=True)
+        self.assert_blocked_linkage(fixture, "baseline_snapshot_digest")
+
+    def assert_blocked_linkage(self, fixture, reason):
+        result = export(fixture.frozen, fixture.target, fixture.judge, fixture.patch,
+                        self.output(), baseline=fixture.baseline, snapshot=fixture.snapshot, now=NOW)
+        self.assertEqual(result["status"], "BLOCKED")
+        payload = json.loads((self.output() / "report/adaptation-report.json").read_text())
+        self.assertIn(reason, payload["status"]["patch_linkage"]["basis"])
+
+    def test_count_samples_over_all_micro_batches(self):
+        task = self.fixture().task
+        training = task["training"]
+        training.update(micro_batch_size=2, gradient_accumulation_steps=3)
+        for ids in training["sample_ids_by_rank"].values():
+            ids *= 6
+        self.assertEqual(len(_task_contract(task)["expected_pairs"]), 4)
+        training["sample_ids_by_rank"]["1"].pop()
+        with self.assertRaisesRegex(DeliveryError, "12 ordered"):
+            _task_contract(task)
+
     def test_baseline_patch_snapshot_mismatch_remains_blocked(self):
         fixture = self.fixture()
         different_baseline = self.root / "different-baseline"
@@ -622,7 +662,8 @@ class DeliveryReplayTests(unittest.TestCase):
         payload = json.loads(
             (self.output() / "report/adaptation-report.json").read_text(encoding="utf-8")
         )
-        self.assertEqual("MISMATCH", payload["status"]["patch_linkage"]["status"])
+        self.assertEqual("NOT_PROVEN", payload["status"]["patch_linkage"]["status"])
+        self.assertIn("initial workspace", payload["status"]["patch_linkage"]["basis"])
         self.assertIn(
             "patch_linkage_not_proven",
             {row["code"] for row in payload["blockers"]},

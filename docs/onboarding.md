@@ -146,7 +146,7 @@ CPU 夹具只能使用 `evidence_kind: local_fixture` 和 `--allow-fixture`。�
 
 ## 6. 运行检查
 
-Workflow 将冻结任务、Runtime record、候选、Judge 和 Clawo 绑定到同一 run。启动前确认 `run.json` 的 candidate、attempts 和 target 记录，以及配置中的工作目录、Clawo URL 和受保护 token 文件。
+正式 Workflow 使用新的 run ID、Judge 私有根目录绝对路径和[已配置的 TARGET bridge](../workflow/README.md#formal-target-workflow)。先核对 Clawo URL、受保护 token、collector、写入范围和两个角色的证据目录。Workflow 在首次 Goal 前创建 `run.json` 并记录初始快照，随后按当前候选自动绑定 TARGET 和 Judge 尝试。
 
 ```sh
 python3 -m workflow start \
@@ -183,13 +183,13 @@ python3 -m judge accept \
 
 ## 7. 生成正式 TARGET 证据
 
-正式 TARGET 由 Task 在批准的 GPU 分配和受保护 sandbox 中运行。Judge 不启动 collector 或 GPU。
+使用正式 Workflow 时由 bridge 自动调用 Task，无需重复运行下面的命令。独立运行 Task 时，先确认批准的 GPU 分配、剩余预算、受保护 sandbox 和作业清理路径。Judge 只读已发布的 TARGET 证据。
 
 ```sh
 python3 -m task target \
-  --frozen frozen-001 \
-  --binding target-binding.json \
-  --output official-target-001
+  --frozen "$PWD/frozen-001" \
+  --binding "$PWD/target-binding.json" \
+  --output "$PWD/official-target-001"
 ```
 
 运行前确认：
@@ -211,13 +211,15 @@ python3 -m delivery export \
   --target official-target-001 \
   --judge-run JUDGE_RUN_DIR \
   --patch CANDIDATE.patch \
-  --baseline BASE_TREE \
+  --baseline INITIAL_TARGET_SNAPSHOT \
   --snapshot CANDIDATE_SNAPSHOT \
   --metadata review-metadata.json \
   --output delivery-001
 ```
 
-当前 CLI 使用 `--frozen` 读取 BASE 证据，`--snapshot` 用于核对候选快照。`--baseline PATH` 与 `--snapshot PATH` 同时提供时，`export` 会在 BASE 的临时副本中应用 `--patch`，比较应用结果与候选快照的内容指纹。缺少完整快照或这个 linkage 时，交付目录可以发布，但状态会保持 `BLOCKED`。
+`--baseline` 指适配开始前的 LoongForge 工作树快照，`--frozen` 提供原生 BASE 证据。正式 Workflow 将初始摘要写入 `run.json.baseline_snapshot_digest` 并绑定到 Judge 回执。可从同一 Judge run 的 `snapshots/c-<baseline_snapshot_digest>/` 取得初始快照，从 `snapshots/<current_candidate.candidate_id>/` 取得 `--snapshot`。
+
+交付时先校验初始摘要，再在临时副本中应用补丁，核对文件内容、路径和可执行位。完整候选还须匹配 TARGET 指纹及 Judge 快照摘要。旧记录缺少起点摘要时仍可回放，交付状态保持 `BLOCKED`。
 
 输入来自已有归档时，也可以使用：
 

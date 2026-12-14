@@ -117,6 +117,12 @@ class ExecutionReadinessTests(unittest.TestCase):
                 with self.assertRaisesRegex(execution.ExecutionNotReady, "operator-owned executable"):
                     execution.clawo_candidate_launcher(self.config)
 
+    def test_launch_checks_digest_for_restricted_launcher(self):
+        with patch.object(execution, "sha256_file", return_value="1" * 64):
+            self.check(replace(self.config, launcher_sha256="1" * 64))
+            with self.assertRaisesRegex(execution.ExecutionNotReady, "launcher digest changed"):
+                self.check(replace(self.config, launcher_sha256="2" * 64))
+
     def test_missing_provisioning_metadata_is_blocked(self):
         del self.files[self.config.collector.directory]
         with self.assertRaisesRegex(execution.ExecutionNotReady, "cannot inspect execution boundary"):

@@ -1,4 +1,4 @@
-"""Prove that applying the candidate patch to BASE yields the verified snapshot."""
+"""Prove that patching the initial TARGET workspace yields the verified snapshot."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .errors import DeliveryError
 from .io import require
-from .snapshot import task_fingerprint
+from .snapshot import judge_snapshot_digest, task_fingerprint
 
 
 def tree_files(root: Path, label: str) -> list[Path]:
@@ -26,7 +26,7 @@ def tree_files(root: Path, label: str) -> list[Path]:
     return paths
 
 
-def apply_and_fingerprint(baseline: Path, patch: Path) -> str:
+def apply_and_fingerprint(baseline: Path, patch: bytes, baseline_digest: str) -> tuple[str, str]:
     """Apply with no repository/user config, hooks, filters or candidate execution."""
     tree_files(baseline, "baseline")
     git = shutil.which("git")
@@ -34,6 +34,8 @@ def apply_and_fingerprint(baseline: Path, patch: Path) -> str:
     with tempfile.TemporaryDirectory(prefix="delivery-linkage-") as temporary:
         work = Path(temporary) / "tree"
         shutil.copytree(baseline, work, symlinks=False)
+        require(judge_snapshot_digest(work, normalize=True) == baseline_digest,
+                "initial workspace differs from the Judge baseline")
         home = Path(temporary) / "home"
         home.mkdir()
         env = {
@@ -53,14 +55,14 @@ def apply_and_fingerprint(baseline: Path, patch: Path) -> str:
             "apply",
             "--no-reverse",
             "--whitespace=nowarn",
-            str(patch),
+            "-",
         ]
         try:
             completed = subprocess.run(
                 command,
                 cwd=work,
                 env=env,
-                stdin=subprocess.DEVNULL,
+                input=patch,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 timeout=60,
@@ -72,4 +74,4 @@ def apply_and_fingerprint(baseline: Path, patch: Path) -> str:
             detail = completed.stderr.decode("utf-8", "replace").strip().replace("\n", " ")
             raise DeliveryError(f"candidate patch does not apply to baseline: {detail[:240]}")
         tree_files(work, "patched baseline")
-        return task_fingerprint(work)
+        return task_fingerprint(work), judge_snapshot_digest(work, normalize=True)

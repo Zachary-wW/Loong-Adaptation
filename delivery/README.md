@@ -29,17 +29,20 @@ python3 -m delivery export \
   --target TARGET_DIR \
   --judge-run JUDGE_RUN_DIR \
   --patch CANDIDATE.patch \
-  --baseline BASE_TREE \
+  --baseline INITIAL_TARGET_SNAPSHOT \
   --snapshot CANDIDATE_SNAPSHOT \
   --metadata REVIEW_METADATA.json \
   --output NEW_DELIVERY_DIR
 ```
 
 `--snapshot DIR` verifies a complete current candidate snapshot against both
-the TARGET candidate fingerprint and the Judge snapshot digest. When
-`--baseline DIR` is also supplied, the export applies the candidate patch in a
-temporary copy with a sanitized Git environment and compares the resulting
-content fingerprint with that snapshot. `--now ISO8601` is available for
+the TARGET candidate fingerprint and the Judge snapshot digest.
+Use the initial LoongForge snapshot from
+`JUDGE_RUN_DIR/snapshots/c-<baseline_snapshot_digest>/` for `--baseline`.
+The digest comes from the receipt-bound Judge run. Export checks the initial
+copy before applying the patch with a sanitized Git environment. It compares
+paths, contents and executable bits after normalizing protected snapshot modes.
+Older runs without this binding remain replayable and cannot reach `READY`. `--now ISO8601` is available for
 deterministic freshness checks.
 
 The output directory must not exist. Inputs are outside the output. All output
@@ -162,6 +165,6 @@ must not be presented as current formal acceptance.
 `READY` requires an internally complete archived chain, no missing frozen
 records or external source bindings, active receipt attempts, a patch inside
 the frozen write policy, no secret hit, no patch-quality blocker, a verified
-candidate snapshot, and a verified BASE tree -> patch application -> snapshot
+candidate snapshot, and a verified initial TARGET tree -> patch application -> snapshot
 linkage. Metadata test claims cannot satisfy those checks. A missing snapshot
 or unproven patch-to-candidate linkage is a blocker, never an upgraded claim.

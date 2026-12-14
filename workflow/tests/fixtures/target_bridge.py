@@ -13,6 +13,7 @@ if str(REPOSITORY) not in sys.path:
     sys.path.insert(0, str(REPOSITORY))
 
 from task.schema import canonical, fields, require
+from workflow.transfer import receive_snapshot, send_evidence
 from testing.target_fixture import portable_target_command
 
 
@@ -69,15 +70,24 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--state", required=True)
     parser.add_argument("--template", required=True)
-    parser.add_argument("operation", choices=("query", "submit"))
+    parser.add_argument("operation", choices=("query", "submit", "fetch"))
     parser.add_argument("--request", required=True)
     args = parser.parse_args()
-    request = read(args.request)
+    request = json.loads(sys.stdin.buffer.readline()) if args.request == "-" else read(args.request)
     template = read(args.template)
     state_root = Path(args.state)
     require(state_root.is_absolute() and state_root.is_dir(), "bridge state root is missing")
     state_path = state_root / request["key"] / "state.json"
     scenario = template.get("scenario", "normal")
+    if args.request == "-":
+        request["evidence"] = str(state_path.parent / "evidence")
+        request["candidate"]["path"] = str(state_path.parent / "snapshot")
+    if args.operation == "fetch":
+        if scenario == "truncated":
+            sys.stdout.buffer.write(canonical(request["key"]) + b"10\nshort")
+            return 0
+        send_evidence(sys.stdout.buffer, Path(request["evidence"]), request)
+        return 0
     if args.operation == "query":
         if not state_path.exists():
             print(canonical({"schema_version": "1", "key": request["key"],
@@ -96,6 +106,8 @@ def main():
                "cleaned": False, "budget": {"gpu_seconds": 0, "wall_seconds": 0}}
     publish(state_path, running)
     job_root = state_path.parent
+    if args.request == "-":
+        receive_snapshot(sys.stdin.buffer, job_root / "snapshot", request["candidate"]["snapshot_digest"])
     binding_path = job_root / "binding.json"
     publish(binding_path, binding(request, template))
     evidence.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

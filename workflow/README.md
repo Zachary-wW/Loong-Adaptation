@@ -107,11 +107,11 @@ python3 -m workflow status --root "$judge_root" --run-id cpu-01
 python3 -m workflow resume --root "$judge_root" --run-id cpu-01
 ```
 
-`start` requires a verified `train` freeze marked `local_fixture` with zero GPUs. Use a v2 freeze to exercise Numerics. Keep the repository, freeze, private Judge root, and Clawo store outside the editable candidate directory.
+The CPU example above requires a verified `train` freeze marked `local_fixture` with zero GPUs. Use a v2 freeze to exercise Numerics. Keep the repository, freeze, private Judge root, and Clawo store outside the editable candidate directory.
 
 The staged CLI accepts either the CPU `local_fixture` path above or a managed `official_target` Workflow that is backed by an explicit, externally provisioned TARGET bridge. A configuration label or isolation metadata does not authorize a formal result. The Task `target` command must publish protected evidence, Judge must replay it, and the operator must provide and qualify the Linux identities, filesystem boundaries, GPU allocation, and cleanup described below. This checkout contains a runnable adapter, but macOS and CPU fixtures do not establish that those production properties hold.
 
-Before `start`, create `$judge_root/runs/cpu-01` and bind its collector and snapshot according to the [Judge Runtime record reference](../judge/README.md#protected-runtime-records). Set `attempts` to `{}`. Set `workflow_digest` to the output of `python3 -B -c 'from workflow.__main__ import fingerprint; print(fingerprint())'`. Use the same trusted Python and checkout for every Workflow command. The binder replaces `run.json` atomically under `.runtime.lock`. When the binder selects a new snapshot, it clears `attempts` in that same write. Workflow allocates new attempt IDs on demand. Standalone Judge attempts and old fixture-only runs cannot be resumed as integration runs. Keep their evidence and start with a fresh run ID.
+For manually bound CPU fixtures only, create `$judge_root/runs/cpu-01` and bind its collector and snapshot according to the [Judge Runtime record reference](../judge/README.md#protected-runtime-records). Set `attempts` to `{}`. Set `workflow_digest` to the output of `python3 -B -c 'from workflow.__main__ import fingerprint; print(fingerprint())'`. Use the same trusted Python and checkout for every Workflow command. The binder replaces `run.json` atomically under `.runtime.lock`. When the binder selects a new snapshot, it clears `attempts` in that same write. Workflow allocates new attempt IDs on demand. Standalone Judge attempts and old fixture-only runs cannot be resumed as integration runs. Keep their evidence and start with a fresh run ID.
 
 The JSON config has these fields:
 
@@ -150,6 +150,7 @@ The Workflow config uses the same `clawo_url`, `token_file`, `collector`, and `e
     "sampler": "StrideSampler"
   },
   "target_bridge": {
+    "transport": "stdio",
     "argv": [
       "/srv/modeladapter/bin/target-bridge",
       "--state", "/srv/modeladapter/target-state",
@@ -160,7 +161,7 @@ The Workflow config uses the same `clawo_url`, `token_file`, `collector`, and `e
       "/srv/modeladapter/target-template.json"
     ],
     "provisioning": "/srv/modeladapter/execution.json",
-    "evidence_root": "/srv/modeladapter/target-evidence",
+    "evidence_root": "/srv/modeladapter/judge-evidence",
     "timeout_seconds": 60
   }
 }
@@ -191,31 +192,42 @@ The TARGET template has this shape:
     "selected_uuids": ["GPU-example-0", "GPU-example-1"],
     "min_free_memory_mib": 4096
   },
-  "evidence_root": "/srv/modeladapter/target-evidence",
+  "evidence_root": "/srv/modeladapter/launch-evidence",
   "allowed_roots": {
-    "candidate": ["/srv/modeladapter/runs"],
-    "collector": ["/srv/modeladapter/runs"],
+    "candidate": ["/srv/modeladapter/target-state"],
+    "collector": ["/srv/modeladapter/source"],
     "frozen": ["/srv/modeladapter/frozen"]
   },
   "provisioning": "/srv/modeladapter/execution.json"
 }
 ```
 
-The adapter validates the request, writes an immutable copy of the request and Task binding plus a `running` state before spawning the existing Task entry point, and stores logs and state under the private `--state` root. Isolated Python does not add the working directory to `sys.path`, so the adapter supplies the frozen `repository` root explicitly to a `runpy` bootstrap before invoking `task target`. It does not implement a second collector. A query reconciles the child PID and start time, protected `target-record.json`, deadline, and budget. A missing job is reported `absent`; once a job ID is known, it is never reported absent. A failed Task retains its unpublished staging for provenance while reporting `cleaned: true` once no child remains.
+### Cross-user evidence transfer
+
+Use `transport: stdio` for separate Judge and launch UIDs. The operator must restrict the bridge wrapper to trusted callers, preserve binary standard streams, and keep diagnostics on stderr. The default `path` transport supports existing external adapters that already manage file transfer.
+
+- Workflow runs with Judge access. Keep its private run root and `judge-evidence` separate. Use dedicated launch-owned `0700` directories for `target-state` and `launch-evidence`. Both identities need read access to the same frozen inputs, collector source, sandbox executable and trusted dependencies. Protect the source files against replacement. Keep Judge's copy of the provisioning manifest Judge-owned. The launch side may use an identical read-only copy. Include `launcher_sha256` in the manifest when only launch can read the candidate launcher. The launch adapter verifies that digest and the manifest digest.
+- The wrapper receives `query`, `submit` or `fetch` with `--request -`. Workflow sends one JSON line on stdin. Only submit appends the snapshot. The launch adapter rebuilds the tree under its private state root and checks its Judge digest before starting Task. Size the transfer timeout and temporary storage for the full tree.
+- After successful cleanup, fetch returns the keyed record, GPU guard, declared artifacts and invocations. Workflow stages these bytes under Judge ownership and replays the record before atomic publication and binding. Keep logs and additional training outputs in the launch store. A truncated transfer cannot publish evidence.
+- The operator supplies the identity transitions for Clawo and the sandbox, including read-only access to the current Goal handoff and the agreed collector identity. The adapter neither provisions accounts nor grants access to Judge's private directory.
+
+### Budget and recovery
+
+Before spawning a detached supervisor, the adapter persists the request, binding and job state. The supervisor enforces the earliest of the Workflow deadline, remaining wall time and remaining GPU seconds divided by GPU count. It passes the same cutoff to Task, waits for exit and records completion time independently of queries. Task remains the sole collector entry point. Missing process identity, lost supervision and unconfirmed cleanup block acceptance. Inspect the original job and verify resource release through the operator before retrying. Retain failed staging and logs.
 
 Start the run with:
 
 ```sh
-python3 -B -m workflow start --root /srv/modeladapter/runs \
+python3 -B -m workflow start --root /srv/modeladapter/judge \
   --run-id gpu-01 --frozen /srv/modeladapter/frozen/task-01 \
   --config /srv/modeladapter/workflow.json
 ```
 
-`start` does not call the bridge and does not spend GPU time. The compiled spec puts the frozen absolute provisioning launcher on both the adaptation and precision Goal nodes, so a formal run cannot silently fall back to same-user Goal execution. The first dispatched adaptation verifier captures the Goal's candidate, asks the bridge to query by the immutable run/candidate/TARGET key, and submits only after an authoritative `absent`. Later verifiers reuse the bound protected record. A Numerics-only failure routes to the Precision Skill; its new candidate gets a new key and immutable evidence directory. `status` and `resume` reconcile Clawo and local records without submitting a TARGET job. If no target has been bound yet, they return an unbound handoff with `accepted: false` and `formal_acceptance: false`.
+`start` records the initial protected snapshot digest in `run.json.baseline_snapshot_digest` before submitting the Workflow. Retain `snapshots/c-<baseline_snapshot_digest>/` for [delivery](../delivery/README.md). GPU allocation can begin when Clawo dispatches a verifier. The compiled spec puts the frozen absolute provisioning launcher on both the adaptation and precision Goal nodes, so a formal run cannot silently fall back to same-user Goal execution. The first dispatched adaptation verifier captures the Goal's candidate, asks the bridge to query by the immutable run/candidate/TARGET key, and submits only after an authoritative `absent`. Later verifiers reuse the bound protected record. A Numerics-only failure routes to the Precision Skill; its new candidate gets a new key and immutable evidence directory. `status` and `resume` reconcile Clawo and local records without submitting a TARGET job. If no target has been bound yet, they return an unbound handoff with `accepted: false` and `formal_acceptance: false`.
 
 The request budget carries the frozen GPU and wall maxima plus the remaining cumulative allowance from all submitted or known TARGET jobs. Workflow rejects lower counters, status regressions, cleanup revocation, a known job that turns absent, a job that fails or remains unclean, and an over-budget reply. A restart reopens the same request, queries the existing job, and does not submit it again.
 
-The Workflow trusts protected evidence, not bridge stdout. On success it reads `target-record.json`, verifies the candidate relation, and calls `judge.target.load` against the frozen task, candidate snapshot, collector, sandbox, GPU guard, artifacts, and invocations before binding `run.json["target"]`. Only then does the Judge CLI evaluate checks in `official_target` mode. The terminal handoff copies `formal_acceptance` from the current Final Judge receipt. A successful terminal result requires Clawo `completed`/`verified`, a passing Final Contract, that Final receipt, and all replayed checks.
+A successful status reply alone cannot authorize a verdict. On success it reads `target-record.json`, verifies the candidate relation, and calls `judge.target.load` against the frozen task, candidate snapshot, collector, sandbox, GPU guard, artifacts, and invocations before binding `run.json["target"]`. Only then does the Judge CLI evaluate checks in `official_target` mode. The terminal handoff copies `formal_acceptance` from the current Final Judge receipt. A successful terminal result requires Clawo `completed`/`verified`, a passing Final Contract, that Final receipt, and all replayed checks.
 
 ## Judge receipts and scheduler jobs
 

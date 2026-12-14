@@ -12,6 +12,7 @@ import json
 import math
 import os
 import signal
+import shutil
 import stat
 import subprocess
 import sys
@@ -20,6 +21,10 @@ import time
 from pathlib import Path
 
 from task import TaskError
+from task.runner import decode_json
+from task.preflight import sha256_file
+from workflow.transfer import receive_snapshot, send_evidence
+from workflow.io import Blocked, save, sync_dir
 from task.schema import canonical, fields, integer, number, require, text
 
 from workflow.provisioning.execution import (
@@ -125,8 +130,12 @@ def _template(path):
     provisioning = load_manifest(
         _canonical(template["provisioning"], "TARGET template provisioning", directory=False))
     check_readiness(provisioning, process_role="launch")
+    require(evidence_root.stat().st_uid == os.geteuid() and not evidence_root.stat().st_mode & 0o077,
+            "TARGET launch evidence root must be private")
+    manifest_digest = sha256_file(Path(template["provisioning"]))
     return {
         **template,
+        "provisioning_digest": manifest_digest,
         "repository": repository,
         "python": python,
         "env": _environment(template["env"]),
@@ -137,12 +146,16 @@ def _template(path):
     }
 
 
-def _request(path, template):
-    value = json.loads(_canonical(path, "--request", directory=False).read_text())
+def _request(path, template, root):
+    value = (decode_json(sys.stdin.buffer.readline(1024 * 1024)) if path == "-"
+             else decode_json(_canonical(path, "--request", directory=False).read_text()))
+    if path == "-":
+        require(isinstance(value, dict) and value.get("provisioning_digest") == template["provisioning_digest"],
+                "TARGET provisioning digest differs from Workflow")
     fields(value, "TARGET bridge request",
            ("schema_version", "key", "task_id", "run_id", "attempt_id", "candidate",
             "frozen", "freeze_digest", "collector", "expected", "repetitions",
-            "evidence", "budget"))
+            "evidence", "budget"), ("provisioning_digest",))
     require(value["schema_version"] == PROTOCOL, "unsupported TARGET request schema_version")
     key = text(value["key"], "TARGET request key")
     require(len(key) == 64 and set(key) <= set("0123456789abcdef"),
@@ -152,7 +165,13 @@ def _request(path, template):
     candidate = value["candidate"]
     fields(candidate, "TARGET request candidate",
            ("id", "path", "snapshot_digest", "fingerprint"))
-    candidate_path = _canonical(candidate["path"], "TARGET request candidate.path", directory=True)
+    if path == "-":
+        # Private Judge paths are opaque here. Only use launch-owned destinations.
+        candidate_path = root / key / "snapshot"
+        candidate["path"] = str(candidate_path)
+        value["evidence"] = str(template["evidence_root"] / key)
+    else:
+        candidate_path = _canonical(candidate["path"], "TARGET request candidate.path", directory=True)
     _within(candidate_path, template["allowed_roots"]["candidate"],
             "TARGET request candidate.path")
     for name in ("id", "snapshot_digest", "fingerprint"):
@@ -222,14 +241,6 @@ def _binding(request, template):
     }
 
 
-def _publish(path, value):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    temporary = path.with_name("." + path.name + ".new")
-    temporary.write_bytes(canonical(value))
-    temporary.chmod(0o600)
-    os.replace(temporary, path)
-
-
 def _read_state(path):
     try:
         value = json.loads(path.read_text())
@@ -284,59 +295,93 @@ def _alive(pid, ticks):
         and _start_ticks(pid) == ticks
 
 
-def _stop(pid, ticks):
-    if _alive(pid, ticks):
+def _deadline(start, limits):
+    return min(limits["deadline_unix"],
+               start + min(limits["remaining_wall_seconds"], limits["max_wall_seconds"]),
+               start + min(limits["remaining_gpu_seconds"], limits["max_gpu_hours"] * 3600)
+               / limits["gpus"])
+
+
+def _group_empty(pid):
+    try:
+        os.killpg(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
+def _budget(state, end=None):
+    started = state["started_unix"]
+    elapsed = (time.time() if end is None else end) - started
+    wall = max(state["budget"]["wall_seconds"], math.ceil(elapsed))
+    return {"gpu_seconds": wall * state["gpus"], "wall_seconds": wall}
+
+
+def _supervise(job, argv, deadline):
+    """Detached launcher. Only this parent can attest wait status for Task."""
+    result = {"status": "failed", "cleaned": False, "error": None}
+    try:
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            result.update(cleaned=True, error="TARGET budget expired before Task launch")
+            return
+        limit = time.monotonic() + remaining
         try:
-            os.killpg(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    deadline = time.monotonic() + 2
-    while _alive(pid, ticks) and time.monotonic() < deadline:
-        time.sleep(0.02)
-    return not _alive(pid, ticks)
+            task = subprocess.Popen(argv, stdin=subprocess.DEVNULL, start_new_session=True,
+                                    env={**os.environ, "MODELADAPTER_TARGET_DEADLINE": str(deadline)})
+        except OSError as exc:
+            result.update(cleaned=True, error=f"cannot start TARGET task: {exc}")
+            return
+        try:
+            code = task.wait(timeout=max(0, limit - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(task.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            task.wait()
+            result["error"] = "TARGET budget expired, cleanup requires operator confirmation"
+            return
+        # A signal or nonzero exit cannot attest the nested sandbox's cleanup.
+        if code == 0 and _group_empty(task.pid):
+            result["cleaned"] = True
+            if time.monotonic() <= limit and time.time() <= deadline:
+                result["status"] = "succeeded"
+            else:
+                result["error"] = "TARGET task exceeded its budget"
+        else:
+            result["error"] = f"TARGET task exited {code}, cleanup unconfirmed"
+    finally:
+        save(job / "completion.json", {**result, "finished_unix": time.time()})
 
 
-def _budget(state):
-    started = state.get("started_unix")
-    wall = 0 if not isinstance(started, (int, float)) else max(0, math.ceil(time.time() - started))
-    gpus = state.get("gpus", 0)
-    return {"gpu_seconds": wall * gpus, "wall_seconds": wall}
-
-
-def _reconcile(state, request, *, stop_over_budget=True):
+def _reconcile(state, request):
     if state["status"] in TERMINAL:
         return state
     pid, ticks = state.get("pid"), state.get("start_ticks")
+    if not (type(pid) is int and pid > 0 and isinstance(ticks, str) and ticks.isdigit()
+            and state.get("completion")):
+        state.update(status="failed", cleaned=False, error="TARGET supervisor identity unknown")
+        return state
+    completion = Path(state["completion"])
     running = _alive(pid, ticks)
-    if running and stop_over_budget:
-        budget = _budget(state)
-        limits = request["budget"]
-        expired = time.time() >= limits["deadline_unix"] \
-            or budget["wall_seconds"] > limits["remaining_wall_seconds"] \
-            or budget["gpu_seconds"] > limits["remaining_gpu_seconds"]
-        if expired:
-            cleaned = _stop(pid, ticks)
-            state.update(status="failed", cleaned=cleaned, budget=_budget(state),
-                         error="TARGET bridge budget expired; process group stopped")
-            return state
-    evidence = Path(request["evidence"])
-    record = evidence / "target-record.json"
-    if running:
+    if completion.is_file():
+        result = decode_json(completion.read_bytes())
+        end = result["finished_unix"]
+        state.update(status=result["status"], cleaned=result["cleaned"],
+                     error=result["error"], budget=_budget(state, end))
+        record = Path(request["evidence"]) / "target-record.json"
+        if state["status"] == "succeeded" and (
+                not record.is_file() or record.is_symlink() or not result["cleaned"]
+                or end > _deadline(state["started_unix"], request["budget"])):
+            state.update(status="failed", error="missing evidence or expired TARGET")
+    elif running:
         state.update(status=RUNNING, cleaned=False, budget=_budget(state))
-        return state
-    if record.is_file() and not record.is_symlink():
-        state.update(status="succeeded", cleaned=True, budget=_budget(state), error=None)
-        return state
-    stderr = Path(state.get("stderr", ""))
-    detail = ""
-    if stderr.is_file():
-        try:
-            detail = stderr.read_text(errors="replace")[-2000:].strip()
-        except OSError:
-            pass
-    state.update(status="failed", cleaned=True, budget=_budget(state),
-                 error=f"TARGET process exited without protected evidence"
-                       + (f": {detail}" if detail else ""))
+    else:
+        state.update(status="failed", cleaned=False, budget=_budget(state),
+                     error="TARGET supervisor lost without cleanup confirmation")
     return state
 
 
@@ -355,7 +400,7 @@ def _lock(root):
     return handle
 
 
-def _submit(request, template, root):
+def _submit(request, template, root, snapshot_stream=None):
     key = request["key"]
     job = root / key
     state_path = job / "state.json"
@@ -367,6 +412,9 @@ def _submit(request, template, root):
     require(not os.path.lexists(evidence), "TARGET evidence already exists before submission")
     temporary = Path(tempfile.mkdtemp(prefix=f".{key}.", dir=root))
     try:
+        if snapshot_stream is not None:
+            receive_snapshot(snapshot_stream, temporary / "snapshot", request["candidate"]["snapshot_digest"])
+        _check_live(request)
         job_evidence = Path(request["evidence"])
         state = {
             "schema_version": PROTOCOL,
@@ -377,19 +425,21 @@ def _submit(request, template, root):
             "budget": {"gpu_seconds": 0, "wall_seconds": 0},
             "gpus": request["budget"]["gpus"],
             "started_unix": time.time(),
+            "completion": str(job / "completion.json"),
             "pid": None,
             "start_ticks": None,
             "stdout": str(job / "stdout.log"),
             "stderr": str(job / "stderr.log"),
             "error": None,
         }
-        _publish(temporary / "request.json", request)
-        _publish(temporary / "binding.json", _binding(request, template))
-        _publish(temporary / "state.json", state)
+        save(temporary / "request.json", request)
+        save(temporary / "binding.json", _binding(request, template))
+        save(temporary / "state.json", state)
         os.rename(temporary, job)
+        sync_dir(root)
     finally:
         if temporary.exists():
-            temporary.rmdir() if not any(temporary.iterdir()) else None
+            shutil.rmtree(temporary)
     stdout = (job / "stdout.log").open("xb")
     stderr = (job / "stderr.log").open("xb")
     argv = [str(template["python"]), "-I", "-B", "-c", TASK_LAUNCHER,
@@ -397,35 +447,43 @@ def _submit(request, template, root):
             "--frozen", request["frozen"], "--binding", str(job / "binding.json"),
             "--output", str(job_evidence)]
     try:
+        deadline = _deadline(state["started_unix"], request["budget"])
+        bootstrap = ("import sys;sys.path.insert(0,sys.argv[1]);"
+                     "from workflow.provisioning.target_bridge import _supervise,Path;"
+                     "_supervise(Path(sys.argv[2]),sys.argv[4:],float(sys.argv[3]))")
         child = subprocess.Popen(
-            argv, cwd=template["repository"], env=template["env"],
+            [str(template["python"]), "-I", "-B", "-c", bootstrap,
+             str(template["repository"]), str(job), str(deadline), *argv],
+            cwd=template["repository"], env=template["env"],
             stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
             start_new_session=True)
     except OSError as exc:
         state.update(status="failed", cleaned=True,
                      error=f"cannot start TARGET task: {exc}")
-        _publish(job / "state.json", state)
+        save(job / "state.json", state)
         return state
     finally:
         stdout.close()
         stderr.close()
     ticks = _start_ticks(child.pid)
     state.update(pid=child.pid, start_ticks=ticks)
-    _publish(job / "state.json", state)
-    return _reconcile(state, request)
+    if ticks is None:
+        state = _reconcile(state, request)
+    save(job / "state.json", state)
+    return state
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", required=True)
     parser.add_argument("--template", required=True)
-    parser.add_argument("operation", choices=("query", "submit"))
+    parser.add_argument("operation", choices=("query", "submit", "fetch"))
     parser.add_argument("--request", required=True)
     args = parser.parse_args(argv)
     try:
         template = _template(args.template)
-        request = _request(args.request, template)
         root = _root(args.state)
+        request = _request(args.request, template, root)
         lock = _lock(root)
         try:
             job = root / request["key"]
@@ -438,18 +496,24 @@ def main(argv=None):
                         "result": "absent",
                     }).decode(), end="", flush=True)
                     return 0
-                state = _submit(request, template, root)
+                require(args.operation == "submit", "cannot fetch an unknown job")
+                state = _submit(request, template, root,
+                                sys.stdin.buffer if args.request == "-" else None)
             else:
                 _saved_request(job, request)
                 state = _reconcile(_read_state(state_path), request)
-                if args.operation == "query" or args.operation == "submit":
-                    _publish(state_path, state)
+                save(state_path, state)
+            if args.operation == "fetch":
+                require(args.request == "-" and state["status"] == "succeeded" and state["cleaned"],
+                        "TARGET evidence is unavailable")
+                send_evidence(sys.stdout.buffer, Path(request["evidence"]), request)
+                return 0
             print(canonical(_reply(state)).decode(), end="", flush=True)
             return 0
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
             lock.close()
-    except (ExecutionNotReady, TaskError, OSError, ValueError, KeyError, TypeError) as exc:
+    except (Blocked, ExecutionNotReady, TaskError, OSError, ValueError, KeyError, TypeError) as exc:
         print(f"TARGET bridge blocked: {exc}", file=sys.stderr)
         return 2
 

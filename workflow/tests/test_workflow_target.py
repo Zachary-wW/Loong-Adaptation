@@ -99,6 +99,7 @@ class TargetWorkflowTests(TargetFixture):
             "expected": dict(EXPECTED),
             "target_bridge": {
                 "argv": argv,
+                "transport": "stdio" if scenario in ("lost_submit", "truncated", "normal") else "path",
                 "files": [str(BRIDGE), str(self.template)],
                 "provisioning": str(self.manifest),
                 "evidence_root": str(self.evidence_root),
@@ -192,7 +193,12 @@ class TargetWorkflowTests(TargetFixture):
         goals = self.jsonl(directory / "goals.jsonl")
         self.assertGreaterEqual(goals.count("precision-goal"), 2)
         self.assertIn("target", record)
+        self.assertNotEqual(record["baseline_snapshot_digest"],
+                            record["current_candidate"]["snapshot_digest"])
+        self.assertTrue((directory / "snapshots" / ("c-" + record["baseline_snapshot_digest"])).is_dir())
         relation = record["target"]
+        self.assertTrue(Path(relation["path"]).is_relative_to(self.evidence_root))
+        self.assertTrue((self.bridge_state / current_job["key"] / "snapshot").is_dir())
         self.assertTrue(Path(relation["path"]).is_dir())
         self.assertEqual(json.loads((Path(relation["path"]) / "target-record.json").read_text())
                          ["candidate_id"], result["current_candidate"]["candidate_id"])
@@ -240,6 +246,16 @@ class TargetWorkflowTests(TargetFixture):
                 self.assertFalse(result["accepted"])
                 self.assertIn(expected, result["reason"])
                 self.assertNotIn("target", json.loads((directory / "run.json").read_text()))
+
+    def test_truncated_transfer_does_not_publish_or_bind(self):
+        self.configure("truncated")
+        run = "target-truncated"
+        self.run_cli("start", run)
+        self.terminal(run)
+        self.assertFalse(self.run_cli("status", run, code=2)["accepted"])
+        self.assertFalse(list((self.evidence_root / run).iterdir()))
+        record = json.loads((self.protected / "runs" / run / "run.json").read_text())
+        self.assertNotIn("target", record)
 
     def test_restart_reattaches_after_submit_without_second_call(self):
         self.configure("lost_submit", gpu_seconds=1)

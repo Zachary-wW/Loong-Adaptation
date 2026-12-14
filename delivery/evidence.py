@@ -176,10 +176,12 @@ def _task_contract(task: dict[str, Any]) -> dict[str, Any]:
         isinstance(sample_ids, dict) and set(sample_ids) == {str(rank) for rank in range(world_size)},
         "task.training.sample_ids_by_rank must cover every rank",
     )
+    count = (steps * integer(training["micro_batch_size"], "task.training.micro_batch_size", 1)
+             * integer(training["gradient_accumulation_steps"], "task.training.gradient_accumulation_steps", 1))
     for rank, values in sample_ids.items():
         require(
-            isinstance(values, list) and len(values) == steps and all(isinstance(item, str) for item in values),
-            f"task.training.sample_ids_by_rank.{rank} must contain one sample id per step",
+            isinstance(values, list) and len(values) == count and all(isinstance(item, str) and item for item in values),
+            f"task.training.sample_ids_by_rank.{rank} must contain {count} ordered sample IDs",
         )
     require(start >= 0, "task.training.start_step must be non-negative")
     comparison = _comparison(task.get("comparison"), task.get("metrics"))
@@ -805,7 +807,7 @@ def load_judge(
     run_bytes = read_bytes(run_path)
     run_sha = hashlib.sha256(run_bytes).hexdigest()
     record = load_json_bytes(run_bytes, str(run_path))
-    _fields(record, "Judge run", RUN_FIELDS, optional=("cpu_sandbox",))
+    _fields(record, "Judge run", RUN_FIELDS, optional=("cpu_sandbox", "baseline_snapshot_digest"))
     require(record["schema_version"] == "1", "unsupported Judge run schema_version")
     require(record["mode"] == "official_target", "delivery replay requires official_target Judge evidence")
     task = frozen.task
@@ -827,6 +829,9 @@ def load_judge(
         "expected",
         "target",
     }
+    if "baseline_snapshot_digest" in record:
+        sha256(record["baseline_snapshot_digest"], "Judge baseline_snapshot_digest")
+        stable.add("baseline_snapshot_digest")
     require(set(record) - stable <= {"current_candidate", "attempts", "target"}, "unexpected Judge run layout")
     run_binding_digest = digest({key: record[key] for key in (*stable, "target") if key in record})
     candidate = _fields(record["current_candidate"], "Judge current_candidate", {"candidate_id", "snapshot_digest"})

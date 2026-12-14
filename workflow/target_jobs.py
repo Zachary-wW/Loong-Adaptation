@@ -4,6 +4,7 @@ import copy
 import os
 import subprocess
 import time
+import tempfile
 from pathlib import Path
 
 from judge.bindings import read_bytes as read_protected, snapshot_digest
@@ -12,6 +13,7 @@ from task.preflight import fingerprint
 from task.runner import decode_json
 from task.schema import canonical, fields, integer, number
 
+from workflow.transfer import receive_evidence, send_snapshot
 from workflow.io import Blocked, ident, read, require, safe, save, sha
 from workflow.runtime import bind_target, record
 from workflow.target_bridge import verify as verify_bridge
@@ -32,11 +34,26 @@ class TargetJobs:
         self.state = workflow.state
         self.bridge = verify_bridge(self.b)
 
+    def _transfer(self, operation, request, output=subprocess.PIPE):
+        with tempfile.TemporaryFile(dir=self.directory) as stream:
+            stream.write(canonical(request))
+            if operation == "submit":
+                send_snapshot(stream, Path(request["candidate"]["path"]))
+            stream.seek(0)
+            reply = self.workflow._command(
+                [*self.bridge["argv"], operation, "--request", "-"],
+                scheduler=True, timeout=self.bridge["timeout_seconds"], stdin=stream, stdout=output)
+        require(reply.returncode == 0, f"TARGET bridge {operation} outcome is unknown")
+        return reply
+
     def _bridge(self, operation, request):
         path = Path(request)
-        reply = self.workflow._command(
-            [*self.bridge["argv"], operation, "--request", str(path)],
-            scheduler=True, timeout=self.bridge["timeout_seconds"])
+        if self.bridge["transport"] == "stdio":
+            reply = self._transfer(operation, read(path))
+        else:
+            reply = self.workflow._command(
+                [*self.bridge["argv"], operation, "--request", str(path)],
+                scheduler=True, timeout=self.bridge["timeout_seconds"])
         require(reply.returncode == 0, f"TARGET bridge {operation} outcome is unknown")
         result = decode_json(reply.stdout)
         require(isinstance(result, dict) and result.get("schema_version") == "1"
@@ -86,7 +103,7 @@ class TargetJobs:
             require(value >= old.get(name, 0),
                     f"stale TARGET job reply lowered {name}")
         job.update(job_id=row["job_id"], status=row["status"],
-                   cleaned=row["cleaned"], budget=dict(row["budget"]))
+                   cleaned=row["cleaned"], budget={**old, **row["budget"]})
 
     @staticmethod
     def _static_request(request):
@@ -165,7 +182,7 @@ class TargetJobs:
             "frozen": self.b["frozen"],
             "freeze_digest": current["freeze_digest"],
             "collector": {
-                "path": str(self.directory / "collector.py"),
+                "path": self.b.get("shared_collector", str(self.directory / "collector.py")),
                 **current["collector"],
             },
             "expected": current["expected"],
@@ -184,6 +201,8 @@ class TargetJobs:
                 "deadline_unix": self.b["deadline"],
             },
         }
+        if self.bridge["transport"] == "stdio":
+            request["provisioning_digest"] = self.bridge["provisioning_digest"]
         return key, attempt_id, candidate_id, snapshot_digest_value, request_path, evidence, request
 
     def _job(self, current):
@@ -294,9 +313,20 @@ class TargetJobs:
             time.sleep(min(0.15, self.workflow._remaining()))
 
     def _bind(self, current, job):
+        evidence = Path(job["evidence"])
+        if self.bridge["transport"] == "stdio" and not os.path.lexists(evidence):
+            request = read(Path(job["request"]))
+            require(sha(canonical(request)) == job["request_sha256"], "TARGET request changed")
+            with tempfile.TemporaryFile(dir=self.directory) as output:
+                self._transfer("fetch", request, output)
+                output.seek(0)
+                receive_evidence(output, evidence, request, lambda stage: self._verify(current, stage))
+        relation = self._verify(current, evidence)
+        bind_target(self.directory, self.b, current["current_candidate"], relation)
+
+    def _verify(self, current, evidence):
         candidate = current["current_candidate"]
         snapshot = self.directory / "snapshots" / candidate["candidate_id"]
-        evidence = Path(job["evidence"])
         require(evidence.is_absolute()
                 and evidence.resolve(strict=True) == evidence
                 and evidence.is_dir(),
@@ -322,4 +352,4 @@ class TargetJobs:
             snapshot=snapshot,
             collector_digest=current["collector"]["sha256"],
         )
-        bind_target(self.directory, self.b, candidate, relation)
+        return relation

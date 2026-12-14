@@ -118,6 +118,8 @@ else:
 
 `attach_giga_brain` 在 native `forward_step`、`accelerator.backward` 和 `optimizer.step` 边界收集观测，并核对 `cur_step`、rank、world size、梯度累积和 optimizer 是否实际完成。如果候选的 Trainer 不暴露这些属性或调用边界，应在对应位置显式调用 `record_batch`、`observe_loss` 和 `complete_step`，或在 optimizer 已完成后调用 `record_step(step, consumed_sample_ids, backward_scalar)`。不要用日志、重算或冻结计划补齐缺失记录。
 
+`from_environment()` 按十进制解析环境变量。8 个进程分别设置 `RANK=0` 到 `RANK=7`，全部设置 `WORLD_SIZE=8`，并与 `runtime_training["world_size"]` 一致。单进程默认 rank 为 0、world size 为 1。显式传入构造函数的 rank 和 world size 仍须是整数。
+
 Launcher 必须把 `MODELADAPTER_TARGET_OBSERVATION_DIR`、`RANK` 和 `WORLD_SIZE` 传给每个训练进程，并在训练成功后、Launcher 退出前完成 `finalize()`。训练失败时不要补写缺失的 rank 文件。
 
 资产目录指纹可能与完整文件哈希一样昂贵，尤其是大型数据集。每个 rank 都会在启动时计算一次，需在批准的 GPU/墙钟预算内预留该时间并确认只读挂载可访问。助手只使用标准库，但不会替代候选 Trainer，也不会绕过 LoongForge 的训练路径。

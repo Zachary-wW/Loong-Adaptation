@@ -21,7 +21,7 @@ from task import TaskError, freeze
 from task.gpu_sandbox import GpuSandbox
 from task.preflight import fingerprint, overlaps, sha256_file
 from task.runner import check_gpu_launch, decode_json
-from task.schema import canonical, digest, fields, integer, require, text
+from task.schema import canonical, digest, fields, integer, number, require, text
 
 
 BINDING_VERSION = "1"
@@ -346,7 +346,12 @@ def target(frozen_path: Path, binding_path: Path, output_path: Path) -> dict:
         stage = Path(tempfile.mkdtemp(prefix=f".{output.name}.preparing-", dir=output.parent))
         (lock / "owner.json").write_bytes(canonical({"pid": os.getpid(), "staging": str(stage)}))
         started = time.monotonic()
-        deadline = started + contract["budget"]["max_wall_seconds"]
+        budget = contract["budget"]
+        deadline = started + min(budget["max_wall_seconds"], budget["max_gpu_hours"] * 3600 / budget["gpus"])
+        if "MODELADAPTER_TARGET_DEADLINE" in os.environ:
+            cutoff = number(float(os.environ["MODELADAPTER_TARGET_DEADLINE"]), "TARGET deadline")
+            deadline = min(deadline, started + cutoff - time.time())
+        require(deadline > started, "TARGET budget exhausted before GPU guard")
         guard = _guard(binding, contract, stage)
         artifacts: dict[str, dict] = {}
         invocations: dict[str, dict] = {}
@@ -357,9 +362,7 @@ def target(frozen_path: Path, binding_path: Path, output_path: Path) -> dict:
                                                  stage, output, deadline)
                 artifacts.update(raw)
                 invocations[check].update(invocation)
-        elapsed = time.monotonic() - started
-        require(elapsed <= contract["budget"]["max_wall_seconds"],
-                "TARGET exceeded max_wall_seconds")
+        require(time.monotonic() <= deadline, "TARGET exceeded time budget")
         record = {
             "schema_version": RECORD_VERSION,
             "task_id": contract["task_id"],
@@ -386,6 +389,7 @@ def target(frozen_path: Path, binding_path: Path, output_path: Path) -> dict:
         _set_modes(stage, protected=True)
         require(not output.is_symlink() and not output.exists(),
                 f"TARGET output appeared during preparation: {output}")
+        require(time.monotonic() <= deadline, "TARGET budget expired before publication")
         os.rename(stage, output)
         directory = os.open(output.parent, os.O_RDONLY)
         try:

@@ -117,6 +117,9 @@ def load_run(directory: Path, request: Request) -> Run:
                      "judge_digest", "workflow_digest", "collector", "expected")
     if record.get("mode") == TARGET:
         stable_fields += ("target",)
+        if "baseline_snapshot_digest" in record:
+            sha256(record["baseline_snapshot_digest"], "baseline_snapshot_digest")
+            stable_fields += ("baseline_snapshot_digest",)
     if "cpu_sandbox" in record:
         stable_fields += ("cpu_sandbox",)
     fields(record, "run binding", (*stable_fields, "current_candidate", "attempts"))
