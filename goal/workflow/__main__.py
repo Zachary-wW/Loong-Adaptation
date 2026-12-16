@@ -21,6 +21,7 @@ from task.schema import canonical
 
 from goal.workflow.attempts import Attempts, disposition
 from goal.workflow.candidate import capture, inventory
+from goal.workflow.guidance import validate_policy
 from goal.workflow.io import (RUNNER, Blocked, Clawo, RemoteError, ident, locked, read, require,
                               runner_config, runner_env, safe, save, sha)
 from goal.workflow.runtime import fresh, record, runtime
@@ -110,6 +111,9 @@ def start(args, directory):
                "frozen": str(frozen), "workflow_digest": fingerprint(),
                "evidence_kind": evidence_kind}
     managed = "collector" in config
+    if "rsi_policy" in config:
+        require(managed, "RSI hints require a managed candidate")
+        binding["rsi_policy"] = validate_policy(config["rsi_policy"])
     checks = task["required_checks"]
     require(task["stages"] == list(STAGES), "only the frozen train workflow is supported")
     checks = [ident(check) for check in checks if check != FINAL]

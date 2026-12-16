@@ -2,6 +2,11 @@
 
 按发布标签记录面向使用者的变化。每个版本的测试环境与跳过项见 [GitHub Releases](https://github.com/Zachary-wW/Loong-Adaptation/releases)。
 
+## 未发布
+
+- 新增 [RSI 离线实验](scripts/rsi/README.md)，支持从已复核失败案例学习首项排查建议、比较候选、保留基线和重放结果。
+- 受管 Workflow 可显式配置 `rsi_policy` 记录诊断事件，并在允许回修时提供建议。默认关闭，原有 Judge、预算和发布条件保持不变。
+
 ## v0.1 · 2026-12-16
 
 首个训练适配版本，面向已有原生训练代码和 LoongForge 环境的开发者。

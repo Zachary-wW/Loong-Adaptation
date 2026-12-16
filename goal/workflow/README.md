@@ -4,6 +4,10 @@ Run commands from the repository root. Existing runs bind their original entry p
 
 The staged Workflow uses a [per-run Clawo process](../../docs/design/clawo-embedded.md). It starts automatically and does not require a TCP port, HTTP service or bearer token. For new runs replace `clawo_url` and `token_file` with `clawo_package` or set `WORKFLOW_CLAWO_PACKAGE`. Historical runs retain their original checkout and runtime requirements.
 
+## Optional repair hints
+
+Managed runs may include `"rsi_policy": {"version": "1", "rules": {}}` in the Workflow configuration to record diagnostic events. To enable hints, supply a reviewed policy from an [offline RSI experiment](../../scripts/rsi/README.md). The policy digest is part of the Goal objective. The existing routing predicate and budget must authorize the repair before a hint can appear. Omit the field to disable both recording and hints.
+
 ## Run both training Skills on CPU
 
 Use Clawo 8.6.0, Node.js 22, a configured Codex engine, and the Python dependencies in this repository. Use a disposable checkout and a fresh run directory. This path loads `model-adaptation`, runs the adaptation Gate, loads `precision-alignment`, and checks the current candidate before Final Contract. It accepts only `local_fixture` with zero GPUs.

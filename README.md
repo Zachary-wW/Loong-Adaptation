@@ -21,6 +21,7 @@
   <a href="#architecture">工作原理</a> ·
   <a href="docs/cases/gigabrain-07.md">适配报告</a> ·
   <a href="docs/onboarding.md">接入新模型</a> ·
+  <a href="scripts/rsi/README.md">RSI 实验</a> ·
   <a href="CHANGELOG.md">版本记录</a> ·
   <a href="CONTRIBUTING.md">参与贡献</a>
 </p>
@@ -101,11 +102,24 @@ delivery/
 └── evidence/manifest.json          # 证据来源与摘要
 ```
 
+## 在 Mac 上运行 RSI 实验
+
+用合成故障验证排查建议的学习、回归对比和回退逻辑。安装上面的 Python 依赖后即可运行，输出目录需为新路径。
+
+```sh
+python3 -m scripts.rsi demo --output runs/rsi-demo
+python3 -m scripts.rsi verify runs/rsi-demo
+cat runs/rsi-demo/report.md
+```
+
+这里比较的是首项排查建议与复核标注的一致性。真实 Agent 的修复率和 GPU 训练结果需要单独验证。[如何采集案例、继续迭代与绑定建议](scripts/rsi/README.md)
+
 ## 路线图
 
 - [x] **v0.1 · 训练适配**。冻结参考任务、两阶段适配、独立验收、三章报告和日志耗时对比。
 - [ ] **训练复验**。在当前 LoongForge 上补齐候选快照与逐卡样本证据，复验可交付性。
-- [ ] **RSI**。用固定训练案例回放失败，比较不同版本的适配结果，保留通过回归检查的改进。
+- [x] **RSI 离线实验**。用复核案例学习排查建议，逐例检查回归，按需接入回修流程。
+- [ ] **RSI 真实任务验证**。固定任务和预算，对比不同策略的首次成功率、回修次数和用时。
 - [ ] **模型效果 Eval**。训练流程稳定后，再接入动作质量和任务成功率评测。
 
 ## 开发与文档

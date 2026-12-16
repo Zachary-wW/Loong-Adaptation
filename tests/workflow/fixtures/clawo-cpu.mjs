@@ -33,6 +33,9 @@ async function draft(spec, ctx) {
   const scenario = process.env.MODELADAPTER_TEST_MANAGED;
   if (scenario) {
     const handoff = JSON.parse(readFileSync(join(directory, 'handoff.json')));
+    if (handoff.repair_hint) {
+      appendFileSync(join(directory, 'hints.jsonl'), JSON.stringify(handoff.repair_hint) + '\n');
+    }
     const stage = spec.id.replace(/-goal$/, '');
     if (stage !== handoff.stage) return { ok: false, error: 'incorrect stage in trusted handoff' };
     const path = join(ctx.cwd, 'model', 'recipe.json');

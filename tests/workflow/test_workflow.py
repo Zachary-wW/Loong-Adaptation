@@ -369,7 +369,11 @@ class WorkflowTests(WorkflowFixture):
         self.assertIn("editable candidate differs", changed["reason"])
 
     def test_managed_precision_data_regression_returns_to_adaptation(self):
-        publish(self.workflow_config, self.managed_config("data-regression"))
+        from scripts.rsi.demo import examples
+        from scripts.rsi.engine import EMPTY, evaluate
+
+        _, _, policy = evaluate(examples(), EMPTY, 8)
+        publish(self.workflow_config, {**self.managed_config("data-regression"), "rsi_policy": policy})
         run = "managed-data-regression"
         directory = self.protected / "runs" / run
         self.run_cli("start", run)
@@ -383,6 +387,14 @@ class WorkflowTests(WorkflowFixture):
         data = [json.loads(p.read_text())["body"] for p in directory.glob("receipts/*/data/*/receipt.json")]
         failed, = [body for body in data if body["status"] == "FAIL"]
         self.assertEqual(failed["reason"], "unexpected observed builder")
+        hint, = self.jsonl(directory / "hints.jsonl")
+        self.assertEqual(hint["action"], "builder")
+        event, = (directory / "rsi-events").glob("*.json")
+        observation = json.loads(event.read_text())
+        self.assertEqual(observation["signals"], ["builder"])
+        self.assertEqual(observation["policy_digest"], hint["policy_digest"])
+        self.assertFalse(observation["formal_acceptance"])
+        self.assertFalse(result["formal_acceptance"])
         final = json.loads(self.read_receipt(directory, FINAL, final_id).read_text())["body"]
         for ref in final["checks"].values():
             body = json.loads((directory / ref["path"]).read_text())["body"]

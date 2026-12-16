@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+from judge.bindings import subdir
 from judge.model import Attempt, Status, VERDICTS
 from judge.receipts import Slot, active
 from task import TaskError
@@ -14,6 +15,7 @@ from task.runner import decode_json
 from task.schema import canonical, digest, fields, integer
 
 from goal.workflow.candidate import capture, inventory, snapshot_manifest
+from goal.workflow.guidance import HINTS, event
 from goal.workflow.io import Blocked, Clawo, ident, read, require, safe, save, sha
 from goal.workflow.runtime import receipt, record, runtime, set_attempt
 from goal.workflow.spec import FINAL, gate_checks
@@ -353,7 +355,18 @@ class Attempts:
         require(reply.get("steered") is True, "Clawo did not queue the handoff for the next Goal")
 
     def write_handoff(self, current, stage, receipts):
+        guidance = {}
+        if "rsi_policy" in self.b:
+            observation = event(self.b, receipts)
+            if observation:
+                archive = subdir(self.directory, "rsi-events", create=True)
+                save(archive / (observation["id"] + ".json"), observation)
+                action = observation["suggestion"]
+                if action:
+                    guidance["repair_hint"] = {"action": action, "instruction": HINTS[action],
+                                               "policy_digest": observation["policy_digest"]}
         save(self.directory / "handoff.json", {
+            **guidance,
             "stage": stage, "run_id": current.identity.run_id, "candidate_id": current.identity.candidate_id,
             "candidate_digest": current.identity.candidate_digest, "workspace": self.b["cwd"],
             "frozen": str(current.frozen), "deadline": self.b["deadline"],
