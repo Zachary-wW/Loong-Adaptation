@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from task.runner import decode_json
 from task.schema import canonical, digest, require
 
 from .demo import examples
+from .harvest import harvest
 from .engine import EMPTY, SPLITS, evaluate, validate_case
 
 
@@ -71,6 +73,28 @@ def verify(directory):
 
 
 def execute(args):
+    if args.cmd == "harvest":
+        events, final = harvest(args.directory, load)
+        require(not args.output.resolve().is_relative_to(args.directory.resolve()), "keep output outside the run")
+        args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
+        for sample in events:
+            (args.output / (sample["id"] + ".json")).write_bytes(canonical(sample))
+        return {"pending_review": len(events), "final_receipt_digest": final, "formal_acceptance": False}
+    if args.cmd == "bind":
+        report = verify(args.directory)
+        require(report["source"] == "official_target" or args.local_only,
+                "synthetic and fixture policies require --local-only")
+        selected = load(args.directory / "selected.json")
+        require(digest(selected) == report["selected_digest"], "selected policy changed")
+        config = load(args.config)
+        require(isinstance(config, dict) and "collector" in config, "expected managed workflow configuration")
+        require(not args.local_only or "target_bridge" not in config, "local policy cannot bind a TARGET bridge")
+        require(digest(config.get("rsi_policy", EMPTY)) == report["baseline_digest"], "baseline mismatch")
+        require(not args.output.resolve().is_relative_to(args.directory.resolve()), "keep config outside experiment")
+        config["rsi_policy"] = selected
+        with os.fdopen(os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+            stream.write(canonical(config))
+        return {"selected_digest": report["selected_digest"], "source": report["source"], "formal_acceptance": False}
     if args.cmd == "review":
         row = validate_case({"event": load(args.event), "split": args.split,
                              "action": None if args.action == "abstain" else args.action})
@@ -110,6 +134,13 @@ def main(argv=None):
         p.add_argument("--baseline", type=Path)
         p.add_argument("--candidate", type=Path, help="compare a fixed proposal instead of fitting")
         p.add_argument("--rounds", type=int, default=8)
+    for name in ("harvest", "bind"):
+        p = commands.add_parser(name)
+        p.add_argument("directory", type=Path)
+        p.add_argument("--output", type=Path, required=True)
+        if name == "bind":
+            p.add_argument("--config", type=Path, required=True)
+            p.add_argument("--local-only", action="store_true")
     review = commands.add_parser("review")
     review.add_argument("--event", type=Path, required=True)
     review.add_argument("--split", choices=SPLITS, required=True)
@@ -119,7 +150,7 @@ def main(argv=None):
     try:
         print(json.dumps(execute(cli.parse_args(argv)), ensure_ascii=False))
         return 0
-    except (TaskError, OSError, ValueError) as exc:
+    except (TaskError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(f"RSI: {exc}", file=sys.stderr)
         return 2
 

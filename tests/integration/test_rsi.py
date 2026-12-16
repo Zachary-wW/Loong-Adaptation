@@ -136,3 +136,39 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result["selected_digest"], digest(evaluate(examples(), EMPTY, 8)[2]))
         (out / "report.md").write_text("changed")
         self.cli("verify", out, code=2)
+
+    def test_bind_pins_verified_policy_and_never_overwrites(self):
+        out, config, new = [self.root / name for name in ("demo", "config", "new")]
+        self.cli("demo", "--output", out)
+        config.write_bytes(canonical({"collector": {"path": "test"}}))
+        args = ["bind", out, "--config", config, "--output", new]
+        self.cli(*args, code=2)
+        self.cli(*args, "--local-only")
+        self.assertEqual(new.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(new.read_bytes())["rsi_policy"], json.loads((out / "selected.json").read_bytes()))
+        self.cli(*args, "--local-only", code=2)
+        self.cli("bind", out, "--config", new, "--local-only", "--output", self.root / "other", code=2)
+        new.unlink()
+        config.write_bytes(canonical({"collector": {}, "target_bridge": {}}))
+        self.cli(*args, "--local-only", code=2)
+        self.assertFalse(new.exists())
+
+    def test_probe_uses_read_only_cli_and_scores_config(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from scripts.rsi.probe import probe, usage
+
+        def run(argv, **options):
+            self.assertIn("read-only", argv)
+            self.assertIn("--ephemeral", argv)
+            guided = b"Optional diagnostic" in options["input"]
+            path = Path(argv[argv.index("--output-last-message") + 1])
+            path.write_bytes(canonical({"builder": "B1" if guided else "B0", "sampler": "S0"}))
+            return SimpleNamespace(stderr=b"model: stub\ntokens used\n1,203\n")
+
+        with patch("scripts.rsi.probe.subprocess.run", side_effect=run) as child:
+            result = probe({"version": "1", "rules": {"builder": "builder"}}, None, self.root / "probe")
+        self.assertEqual(child.call_count, 2)
+        self.assertEqual([r["data_check"] for r in result["results"]], ["FAIL", "PASS"])
+        self.assertEqual(result["results"][0]["tokens"], 1203)
+        self.assertIsNone(usage("")["tokens"])

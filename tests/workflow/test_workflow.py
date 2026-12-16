@@ -394,6 +394,22 @@ class WorkflowTests(WorkflowFixture):
         self.assertEqual(observation["signals"], ["builder"])
         self.assertEqual(observation["policy_digest"], hint["policy_digest"])
         self.assertFalse(observation["formal_acceptance"])
+        from scripts.rsi.__main__ import load as load_json
+        from scripts.rsi.harvest import harvest
+        from task import TaskError
+
+        pending, final_hash = harvest(directory, load_json)
+        self.assertEqual(pending, [observation])
+        self.assertEqual(final_hash, json.loads(self.read_receipt(directory, FINAL, final_id).read_text())["body_sha256"])
+
+        def corrupt(path):
+            value = load_json(path)
+            if path.name == "receipt.json" and value["body"]["status"] == "FAIL":
+                value["body"]["reason"] = "different"
+            return value
+
+        with self.assertRaisesRegex(TaskError, "digest mismatch"):
+            harvest(directory, corrupt)
         self.assertFalse(result["formal_acceptance"])
         final = json.loads(self.read_receipt(directory, FINAL, final_id).read_text())["body"]
         for ref in final["checks"].values():

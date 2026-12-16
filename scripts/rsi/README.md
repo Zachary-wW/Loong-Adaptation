@@ -110,3 +110,35 @@ WORKFLOW_CLAWO_PACKAGE="$WORKFLOW_CLAWO_PACKAGE" python3 -B -m unittest \
 第二条测试运行真实 Clawo 编排和本地 Judge，使用脚本模拟候选 Agent，验证精度阶段出现 Data 失败后，适配阶段能收到建议，后续阶段不会继承旧提示。环境准备见 [CPU 测试指南](../../docs/local-cpu-testing.md)。
 
 要判断真实适配是否变好，仍需在固定任务、模型和预算下比较有无建议的独立运行，观察首次成功率、回修次数和耗时，并保留现有样本、loss 和完整性检查。真实训练遵循[验收协议](../../docs/contracts.md)。
+
+## 5. 从完成的回修中提取待复核案例
+
+```sh
+python3 -m scripts.rsi harvest "$MANAGED_RUN_DIR" --output runs/rsi/pending
+```
+
+输入目录应包含同一受管运行的 `binding.json`、`run.json`、`attempts.json` 和 Judge 回执树。此前未启用 RSI 的运行也可以使用，按空策略记录。工具按当前候选和 attempt 找到最终 PASS，核对对应四项检查，再沿工作流实际采用的回修记录查找失败候选。缺失回执、摘要或身份冲突会阻止提取。无需访问 GPU 或执行候选代码。
+
+一个运行可能有多次修复。最终通过只能说明后续候选完成了检查，无法证明哪一条建议有效。命令将可识别的失败写入独立的新目录，供第 2 节的 `review` 使用。它只核对本地记录的关联，不重做 Clawo 验证、原始产物核验或正式验收。请使用可信归档，保持原目录只读。
+
+## 6. 为下一次运行生成配置
+
+```sh
+python3 -m scripts.rsi bind runs/rsi/trial --config "$CURRENT_CONFIG" \
+  --local-only --output runs/rsi/next-config.json
+```
+
+先重放实验，确认配置中原策略与实验基线一致，再将 `selected.json` 合入新配置。命令拒绝覆盖已有文件，输出权限为 0600。配置可能包含私有路径，须留在受保护位置。此操作不会启动作业，也不会改变运行中的配置。
+
+合成或 CPU 样例策略必须使用 `--local-only`，此时拒绝包含 `target_bridge` 的配置。独立复核真实 TARGET 来源的实验后，可以省略该选项。来源字段由本地记录提供，不能单独证明可信性。真实运行仍需任务所有者确认输入、契约、预算与清理方式。
+
+## 7. 可选的 Codex CLI 对照
+
+```sh
+python3 -m scripts.rsi.probe --policy runs/rsi/01/selected.json \
+  --output runs/rsi/probe --allow-model-calls
+```
+
+**会消耗模型额度**。命令分别在两个临时目录中调用本机 Codex CLI，一次只提供合成题面，一次追加 builder 排查建议。CLI 使用只读沙箱和临时会话，沿用本机提供方、上下文和钩子设置。可用 `--model` 指定模型。常规测试仅模拟这两次调用。
+
+`probe.json` 记录两侧配置、题面摘要、Data 检查、墙钟耗时，以及 CLI 能解析出的模型和 token 数。缺失用量表示未知。该题只检查构建器和采样配置，样本序列由脚本模拟。单题对照不能证明真实修复率提升，CLI 调用耗时也不能用于判断 GPU 训练性能。
