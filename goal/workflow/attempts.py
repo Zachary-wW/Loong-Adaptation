@@ -29,7 +29,7 @@ class Attempts:
         self.directory = Path(binding["run_dir"])
         self.path = self.directory / "attempts.json"
         self.state = read(self.path, missing={"jobs": {}, "calls": {}, "links": {}, "actions": {}, "invalid": []})
-        self.http = Clawo(binding)
+        self.clawo = Clawo(binding)
         self.targets = TargetJobs(self) if binding.get("evidence_kind") == "official_target" else None
 
     def persist(self):
@@ -266,7 +266,7 @@ class Attempts:
         expected_id = self._evidence_id(node, row)
         require(row.get("evidenceId") == expected_id and evidence_id in (None, expected_id)
                 and row.get("state") in ("succeeded", "failed"), f"missing current Clawo evidence for {node}")
-        bundle = self.http.evidence(expected_id)
+        bundle = self.clawo.evidence(expected_id)
         require(isinstance(bundle, dict) and bundle.get("evidenceId") == expected_id and bundle.get("node") == node
                 and bundle.get("runId") == self.b["run_id"] and bundle.get("contractId") == node
                 and bundle.get("cwd") == self.b["run_dir"] and type(bundle.get("passed")) is bool
@@ -349,7 +349,7 @@ class Attempts:
         # the red Gate in Clawo; the native steer queue reopens a settled Goal.
         path = self.directory / "handoff.json"
         text = f"Continue the {stage} stage for {evidence_id}. Read the updated handoff at {path} before acting."
-        reply = self.http.request(f"/workflow/{self.b['run_id']}/steer", {"text": text})
+        reply = self.clawo.request("steer", text=text)
         require(reply.get("steered") is True, "Clawo did not queue the handoff for the next Goal")
 
     def write_handoff(self, current, stage, receipts):

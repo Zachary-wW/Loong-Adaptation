@@ -1,11 +1,8 @@
 """Exercise formal TARGET binding with CPU Task evidence and pinned Clawo."""
 
-import http.client
 import json
 import os
 import shutil
-import signal
-import socket
 import subprocess
 import sys
 import time
@@ -13,9 +10,9 @@ import unittest
 from pathlib import Path
 
 from task.preflight import sha256_file
+from tests.workflow.fixtures.runner import owner, runner_env, runner_logs
 from tests.cli_fixture import ROOT
 from tests.target_fixture import EXPECTED, TargetFixture
-from goal.workflow.__main__ import fingerprint
 from goal.workflow.io import save
 
 
@@ -27,7 +24,7 @@ BRIDGE = ROOT / "tests/workflow/fixtures/target_bridge.py"
 class TargetWorkflowTests(TargetFixture):
     def setUp(self):
         super().setUp()
-        self.assertIsNotNone(shutil.which("node"), "Clawo HTTP tests require Node.js 22 on PATH")
+        self.assertIsNotNone(shutil.which("node"), "Clawo runner tests require Node.js 22 on PATH")
         self.task["budget"].update(max_wall_seconds=45, max_repair_rounds=1)
         self.save()
         self.prepare_freeze()
@@ -39,13 +36,7 @@ class TargetWorkflowTests(TargetFixture):
         self.bwrap = self.make_bwrap()
         self.protected = self.root / "judge"
         self.protected.mkdir(mode=0o700)
-        self.token = self.protected / "token"
-        self.token.write_text("local-fixture-auth-token")
-        self.token.chmod(0o600)
         self.workflow_config = self.protected / "config.json"
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            self.port = probe.getsockname()[1]
         self.bridge_state = self.root / "bridge-state"
         self.bridge_state.mkdir(mode=0o700)
         self.evidence_root = self.root / "evidence"
@@ -54,10 +45,6 @@ class TargetWorkflowTests(TargetFixture):
         self.manifest = self.protected / "provisioning.json"
         self.prepare_provisioning()
         self.configure("normal", gpu_seconds=1)
-        self.server = None
-        self.server_log = self.root / "clawo.log"
-        self.addCleanup(self.stop_server)
-        self.start_server()
 
     def prepare_provisioning(self):
         roles = {}
@@ -93,8 +80,6 @@ class TargetWorkflowTests(TargetFixture):
         argv = [str(Path(sys.executable).resolve()), "-I", "-B", str(BRIDGE), "--state", str(self.bridge_state),
                 "--template", str(self.template)]
         save(self.workflow_config, {
-            "clawo_url": f"http://127.0.0.1:{self.port}",
-            "token_file": str(self.token),
             "collector": {"path": str(self.collector), "timeout_seconds": 10},
             "expected": dict(EXPECTED),
             "target_bridge": {
@@ -107,36 +92,6 @@ class TargetWorkflowTests(TargetFixture):
             },
         })
 
-    def start_server(self):
-        env = {"PATH": os.environ["PATH"], "HOME": str(self.protected),
-               "CLAWO_WF_DIR": str(self.protected / "clawo"),
-               "OPENCLAW_SERVER_TOKEN": self.token.read_text(),
-               "OPENCLAW_RATE_LIMIT": "8192",
-               "MODELADAPTER_TEST_MANAGED": "managed"}
-        fixtures = ROOT / "tests/workflow/fixtures"
-        args = ["node", str(fixtures / "clawo-cpu.mjs"), str(Path(PACKAGE).resolve()),
-                str(self.port), str(self.protected)]
-        with self.server_log.open("a") as log:
-            self.server = subprocess.Popen(args, cwd=self.protected, env=env, stdout=log,
-                                           stderr=log, start_new_session=True)
-        self.wait(lambda: self.http("GET", "/health").get("version") == "8.6.0",
-                  ignored=(OSError,))
-
-    def stop_server(self):
-        if self.server and self.server.poll() is None:
-            self.server.send_signal(signal.SIGTERM)
-            self.server.wait(timeout=5)
-
-    def http(self, method, path, data=None):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
-        try:
-            conn.request(method, path, json.dumps(data) if data is not None else None,
-                         {"Content-Type": "application/json", "Connection": "close",
-                          "Authorization": "Bearer " + self.token.read_text()})
-            return json.loads(conn.getresponse().read())
-        finally:
-            conn.close()
-
     def wait(self, predicate, *, ignored=(), timeout=30):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -147,7 +102,7 @@ class TargetWorkflowTests(TargetFixture):
             except ignored:
                 pass
             time.sleep(0.04)
-        self.fail(self.server_log.read_text()[-12000:])
+        self.fail(runner_logs(self.protected))
 
     def args(self, operation, run):
         args = [operation, "--root", str(self.protected), "--run-id", run]
@@ -157,15 +112,15 @@ class TargetWorkflowTests(TargetFixture):
 
     def run_cli(self, operation, run, *, code=0):
         result = subprocess.run([sys.executable, "-B", "-m", "goal.workflow", *self.args(operation, run)],
-                                cwd=ROOT, capture_output=True, text=True, timeout=30)
+                                cwd=ROOT, env=runner_env(self.protected, "managed"), capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, code,
-                         result.stdout + result.stderr + "\n" + self.server_log.read_text()[-12000:])
+                         result.stdout + result.stderr + "\n" + runner_logs(self.protected))
         self.assertTrue(result.stdout, result.stderr)
         return json.loads(result.stdout)
 
     def terminal(self, run, *, timeout=30):
         def finished():
-            state = self.http("GET", f"/workflow/{run}/state").get("run", {})
+            state, _ = owner(self.protected, run).state()
             return state if state.get("state") in ("completed", "failed", "cancelled") else None
         return self.wait(finished, timeout=timeout)
 

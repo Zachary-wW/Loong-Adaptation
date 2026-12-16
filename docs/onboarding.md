@@ -148,7 +148,9 @@ CPU 夹具只能使用 `evidence_kind: local_fixture` 和 `--allow-fixture`。�
 
 ## 6. 运行检查
 
-正式 Workflow 使用新的 run ID、Judge 私有根目录绝对路径和[已配置的 TARGET bridge](../goal/workflow/README.md#formal-target-workflow)。先核对 Clawo URL、受保护 token、collector、写入范围和两个角色的证据目录。Workflow 在首次 Goal 前创建 `run.json` 并记录初始快照，随后按当前候选自动绑定 TARGET 和 Judge 尝试。
+正式 Workflow 使用新的 run ID、Judge 私有根目录绝对路径和[已配置的 TARGET bridge](../goal/workflow/README.md#formal-target-workflow)。先核对 Node.js 22、Clawo 8.6.0 包目录、私有运行目录、collector、写入范围和两个角色的证据目录。Workflow 在首次 Goal 前创建 `run.json` 并记录初始快照，随后按当前候选自动绑定 TARGET 和 Judge 尝试。
+
+分阶段 Workflow 自动启动本次运行的 Clawo 进程，无需 `clawo serve`。使用 Node.js 22 和固定的 Clawo 8.6.0。在 `WORKFLOW_CONFIG` 中设置 `clawo_package` 的绝对路径，也可以通过 `WORKFLOW_CLAWO_PACKAGE` 提供。新配置需移除 `clawo_url` 和 `token_file`。历史运行仍使用启动时的源码和环境。
 
 ```sh
 python3 -m goal.workflow start \
@@ -165,7 +167,7 @@ python3 -m goal.workflow status --root RUN_ROOT --run-id RUN_ID
 python3 -m goal.workflow resume --root RUN_ROOT --run-id RUN_ID
 ```
 
-只对已脱离的非终态运行使用 `resume`。Workflow 自动调用 Judge。以下命令供独立复核使用，要求 Runtime 已在受保护目录中绑定当前候选、TARGET 和检查尝试。
+只对已脱离的非终态运行使用 `resume`。要取消运行，使用 `python3 -m goal.workflow cancel --root RUN_ROOT --run-id RUN_ID`，随后核实终态和资源释放。Workflow 自动调用 Judge。以下命令供独立复核使用，要求 Runtime 已在受保护目录中绑定当前候选、TARGET 和检查尝试。
 
 ```sh
 export MODELADAPTER_JUDGE_ROOT=/path/to/protected/judge-root

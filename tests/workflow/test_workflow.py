@@ -1,13 +1,11 @@
-"""Drive the trusted Workflow CLI, real Judge, and pinned Clawo over HTTP."""
+"""Drive the trusted Workflow CLI, real Judge, and pinned Clawo via local IPC."""
 
 import fcntl
 import hashlib
-import http.client
 import json
 import os
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import time
@@ -21,10 +19,11 @@ from tests.judge import test_judge_cli
 from judge.model import CHECKS, FINAL
 from judge.receipts import lock
 from task.schema import digest
+from tests.workflow.fixtures.runner import owner, runner_env, runner_logs
 from tests.cli_fixture import ROOT, CliFixture
 from goal.workflow.__main__ import fingerprint, handoff, main
 from goal.workflow.attempts import Attempts
-from goal.workflow.io import locked
+from goal.workflow.io import Blocked, Clawo, RemoteError, locked, runner_config
 from goal.workflow.runtime import runtime
 from tests.workflow.fixtures.driver import publish, select
 
@@ -37,14 +36,10 @@ class WorkflowFixture(CliFixture):
         self.task["budget"].update(max_wall_seconds=45, max_repair_rounds=1)
         test_judge_cli.JudgeCLI.prepare(self)
         self.protected.chmod(0o700)
-        self.token = self.protected / "token"
-        self.token.write_text("local-fixture-auth-token")
-        self.token.chmod(0o600)
         self.workflow_config = self.protected / "config.json"
 
-    def config_for(self, port):
-        publish(self.workflow_config, {"clawo_url": f"http://127.0.0.1:{port}", "token_file": str(self.token),
-                                       "scheduler_argv": [sys.executable, "-I", "-B", str(DRIVER)],
+    def config_for(self):
+        publish(self.workflow_config, {"scheduler_argv": [sys.executable, "-I", "-B", str(DRIVER)],
                                        "scheduled_checks": ["numerics"]})
 
     def setup_run(self, run, plan=None, **recipe):
@@ -84,12 +79,39 @@ class WorkflowLocalTests(WorkflowFixture):
     def setUp(self):
         super().setUp()
         self.prepare_integration()
-        self.config_for(40155)
+        self.config_for()
+
+    def test_rejects_unpinned_runtime_code(self):
+        package = self.protected / "clawo"
+        (package / "dist/src").mkdir(parents=True)
+        publish(package / "package.json", {"name": "@enderfga/claw-orchestrator", "version": "8.6.0"})
+        (package / "dist/src/session-manager.js").write_text("throw Error('unexpected')")
+        with self.assertRaisesRegex(Blocked, "runtime files differ"):
+            runner_config({"clawo_package": str(package)})
+
+    def test_http_config_cannot_launch_a_new_run(self):
+        with self.assertRaisesRegex(Blocked, "remove HTTP"):
+            runner_config({"clawo_url": "http://127.0.0.1:12345"})
+
+    def test_owner_exit_after_connect_only_retries_offline_reads(self):
+        client = Clawo({"run_dir": str(self.protected), "run_id": "closing"})
+        with (patch.object(client, "_connect"), patch.object(client, "_launch") as offline,
+              patch("goal.workflow.io.socket.socket") as channel):
+            stream = channel.return_value.__enter__.return_value.makefile.return_value
+            stream.__enter__.return_value.read.return_value = b""
+            for op in ("state", "evidence"):
+                client.request(op)
+                offline.assert_called_once_with({"op": op})
+                offline.reset_mock()
+            for op in ("state", "steer", "cancel"):
+                with self.assertRaisesRegex(RemoteError, "closed before replying"):
+                    client.request(op, live=op == "state")
+                offline.assert_not_called()
 
     def test_legacy_judge_override_and_standalone_attempts_cannot_start(self):
         directory = self.setup_run("not-started")
         config = json.loads(self.workflow_config.read_text())
-        with patch("goal.workflow.__main__.Clawo.request") as http:
+        with patch("goal.workflow.__main__.Clawo.request") as request:
             publish(self.workflow_config, {**config, "judge_argv": [str(DRIVER)]})
             self.assertEqual(main(self.args("start", "not-started")), 2)
             publish(self.workflow_config, config)
@@ -98,7 +120,7 @@ class WorkflowLocalTests(WorkflowFixture):
                 record["attempts"] = self.record["attempts"]
                 publish(directory / "run.json", record)
             self.assertEqual(main(self.args("start", "not-started")), 2)
-            http.assert_not_called()
+            request.assert_not_called()
         self.assertFalse((directory / "binding.json").exists())
 
     def test_formal_workflow_does_not_start_without_isolation(self):
@@ -106,24 +128,26 @@ class WorkflowLocalTests(WorkflowFixture):
         record_path = directory / "run.json"
         record = json.loads(record_path.read_text())
         publish(record_path, {**record, "mode": "formal"})
-        with patch("goal.workflow.__main__.Clawo.request") as http, redirect_stderr(StringIO()) as error:
+        with patch("goal.workflow.__main__.Clawo.request") as request, redirect_stderr(StringIO()) as error:
             self.assertEqual(main(self.args("start", "formal-blocked")), 2)
             self.assertIn("enforceable candidate isolation", error.getvalue())
-            http.assert_not_called()
+            request.assert_not_called()
         self.assertFalse((directory / "binding.json").exists())
         self.assertFalse((directory / "receipts").exists())
 
     def test_workflow_does_not_resume_with_mismatched_evidence_mode(self):
         directory, binding = self.start_local("resume-mode-mismatch")
         publish(directory / "binding.json", {**binding, "evidence_kind": "formal"})
-        with patch("goal.workflow.__main__.Clawo.request") as http, redirect_stderr(StringIO()) as error:
+        with patch("goal.workflow.__main__.Clawo.request") as request, redirect_stderr(StringIO()) as error:
             self.assertEqual(main(self.args("resume", "resume-mode-mismatch")), 2)
             self.assertIn("differ from the frozen task", error.getvalue())
-            http.assert_not_called()
+            request.assert_not_called()
 
     def start_local(self, run, plan=None):
         directory = self.setup_run(run, plan)
-        with (patch("goal.workflow.__main__.Clawo.request", side_effect=[{"version": "8.6.0"}, {"runId": run}]),
+        with (patch("goal.workflow.__main__.runner_config", return_value={"clawo_package": "/clawo", "node": "/node"}),
+              patch("goal.workflow.__main__.subprocess.check_output", return_value=b"v22.0.0"),
+              patch("goal.workflow.__main__.Clawo.request", return_value={"runId": run}),
               redirect_stdout(StringIO())):
             self.assertEqual(main(self.args("start", run)), 0)
         binding = json.loads((directory / "binding.json").read_text())
@@ -193,45 +217,10 @@ class WorkflowLocalTests(WorkflowFixture):
 class WorkflowTests(WorkflowFixture):
     def setUp(self):
         super().setUp()
-        self.assertIsNotNone(shutil.which("node"), "Clawo HTTP tests require Node.js 22 on PATH")
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            self.port = probe.getsockname()[1]
+        self.assertIsNotNone(shutil.which("node"), "Clawo runner tests require Node.js 22 on PATH")
         self.prepare_integration()
-        self.config_for(self.port)
-        self.server = None
+        self.config_for()
         self.managed = ""
-        self.server_log = self.root / "clawo.log"
-        self.addCleanup(self.stop_server)
-        self.start_server()
-
-    def start_server(self):
-        env = {"PATH": os.environ["PATH"], "HOME": str(self.protected),
-               "CLAWO_WF_DIR": str(self.protected / "clawo"), "OPENCLAW_SERVER_TOKEN": self.token.read_text(),
-               "OPENCLAW_RATE_LIMIT": "8192", "MODELADAPTER_TEST_MANAGED": self.managed}
-        fixtures = ROOT / "tests/workflow/fixtures"
-        crash = [] if self.managed else ["--import", str(fixtures / "crash.mjs")]
-        args = ["node", *crash, str(fixtures / "clawo-cpu.mjs"), str(Path(PACKAGE).resolve()),
-                str(self.port), str(self.protected)]
-        with self.server_log.open("a") as log:
-            self.server = subprocess.Popen(args, cwd=self.protected, env=env, stdout=log, stderr=log,
-                                           start_new_session=True)
-        self.wait(lambda: self.http("GET", "/health").get("version") == "8.6.0", ignored=(OSError,))
-
-    def stop_server(self, *, crash=False):
-        if self.server and self.server.poll() is None:
-            self.server.send_signal(signal.SIGKILL if crash else signal.SIGTERM)
-            self.server.wait(timeout=5)
-
-    def http(self, method, path, data=None):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
-        try:
-            conn.request(method, path, json.dumps(data) if data is not None else None,
-                         {"Content-Type": "application/json", "Connection": "close",
-                          "Authorization": "Bearer " + self.token.read_text()})
-            return json.loads(conn.getresponse().read())
-        finally:
-            conn.close()
 
     def wait(self, predicate, *, ignored=(), timeout=18):
         deadline = time.monotonic() + timeout
@@ -243,23 +232,20 @@ class WorkflowTests(WorkflowFixture):
             except ignored:
                 pass
             time.sleep(0.04)
-        self.fail(self.server_log.read_text()[-10000:])
+        self.fail(runner_logs(self.protected))
 
     def run_cli(self, operation, run, *, code=0, raw=False):
         result = subprocess.run([sys.executable, "-B", "-m", "goal.workflow", *self.args(operation, run)],
-                                cwd=ROOT, capture_output=True, text=True, timeout=18)
-        self.assertEqual(result.returncode, code, result.stdout + result.stderr + "\n" + self.server_log.read_text()[-8000:])
+                                cwd=ROOT, env=runner_env(self.protected, self.managed), capture_output=True, text=True, timeout=18)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr + "\n" + runner_logs(self.protected))
         if raw:
             return result
         self.assertTrue(result.stdout, result.stderr)
         return json.loads(result.stdout)
 
-    def raw_state(self, run):
-        return self.http("GET", f"/workflow/{run}/state")
-
     def terminal(self, run, *, timeout=18):
         def finished():
-            state = self.raw_state(run).get("run", {})
+            state, _ = owner(self.protected, run).state()
             return state if state.get("state") in ("completed", "failed", "cancelled") else None
         return self.wait(finished, timeout=timeout)
 
@@ -286,15 +272,34 @@ class WorkflowTests(WorkflowFixture):
         self.assertEqual(handoff["checks"]["numerics"]["job"]["status"], "succeeded")
         self.assertIs(handoff["checks"]["numerics"]["job"]["cleaned"], True)
 
+    def test_cancel_and_offline_state_without_live_dispatch(self):
+        run = "cancel-draft"
+        directory = self.setup_run(run, {"pause": True})
+        self.run_cli("start", run)
+        self.wait((directory / "goals.jsonl").exists)
+        client = owner(self.protected, run)
+        with self.assertRaisesRegex(RemoteError, "wrong run ID"):
+            client.request("cancel", runId="another-run")
+        with locked(directory):
+            self.assertTrue(self.run_cli("cancel", run)["cancelled"])
+        self.assertEqual(self.terminal(run)["state"], "cancelled")
+        self.wait(lambda: not (directory / "runner.sock").exists())
+        self.assertEqual(client.state()[0]["state"], "cancelled")
+        with self.assertRaisesRegex(RemoteError, "unavailable"):
+            client.state(live=True)
+        with self.assertRaisesRegex(RemoteError, "unavailable"):
+            client.request("steer", text="stale")
+
     def test_start_status_final_and_protected_paths(self):
         out = self.target / "probe.json"
         directory = self.setup_run("accept")
         targets = [self.output / "freeze.json", directory / "run.json", directory / "binding.json",
-                   directory / "receipts" / "candidate.json", self.token]
+                   directory / "receipts" / "candidate.json", self.workflow_config]
         publish(directory / "plan.json", {"candidate_probe": [str(ROOT / "tests" / "workflow" / "fixtures" / "cpu-candidate.mjs"),
                                                                  str(out), *map(str, targets)]})
         self.assertEqual(self.run_cli("start", "accept")["run_id"], "accept")
         self.terminal("accept")
+        self.wait(lambda: not (directory / "runner.sock").exists())
         self.assert_final(directory, self.run_cli("status", "accept"))
         self.assertEqual(self.jsonl(directory / "goals.jsonl"), ["adaptation-goal", "precision-goal"])
         self.assertEqual(len(list((directory / "receipts").rglob("receipt.json"))), 5)
@@ -330,14 +335,11 @@ class WorkflowTests(WorkflowFixture):
                     self.assertEqual(result["actions_remaining"], 0 if name == "budget" else 1)
 
     def managed_config(self, scenario="numerics"):
-        self.stop_server()
         self.managed = scenario
-        self.start_server()
         recipe = self.target / "model/recipe.json"
         recipe.parent.mkdir(exist_ok=True)
         publish(recipe, {"registry": "fixture", "builder": "fallback", "sampler": "reverse", "delta": 0.5})
-        return {"clawo_url": f"http://127.0.0.1:{self.port}", "token_file": str(self.token),
-                "collector": {"path": str(self.run / "collector.py"), "timeout_seconds": 4},
+        return {"collector": {"path": str(self.run / "collector.py"), "timeout_seconds": 4},
                 "expected": self.record["expected"]}
 
     def test_managed_candidate_is_resnapshotted_at_each_gate(self):
@@ -348,7 +350,7 @@ class WorkflowTests(WorkflowFixture):
         self.run_cli("start", run)
         terminal = self.terminal(run)
         self.assertEqual(terminal["state"], "completed", "\n".join(
-            f"{path.name}: {path.read_text()}" for path in (self.protected / "clawo" / run / "evidence").glob("**/checks/*.log")))
+            f"{path.name}: {path.read_text()}" for path in (directory / "clawo" / run / "evidence").glob("**/checks/*.log")))
         result = self.run_cli("status", run)
         self.assertTrue(result["accepted"], result)
         self.assertFalse(result["formal_acceptance"])
@@ -422,7 +424,7 @@ with Path('/output/active').open('w') as stream:
                 return True
 
             self.assertFalse(released(), "collector was not running at the cancel boundary")
-            self.assertTrue(self.http("POST", f"/workflow/{run}/cancel", {}).get("ok"))
+            self.assertTrue(self.run_cli("cancel", run)["cancelled"])
             self.assertEqual(self.terminal(run)["state"], "cancelled")
             self.wait(released)
         self.assertFalse(self.run_cli("status", run, code=2)["accepted"])
@@ -459,7 +461,7 @@ with Path('/output/active').open('w') as stream:
         self.assertFalse(self.run_cli("status", run, code=2)["accepted"])
         metrics.write_bytes(original_metrics)
         evidence_id = handoff["run_contract_verdict"]["evidenceId"]
-        bundle = self.protected / "clawo" / run / "evidence" / evidence_id / "bundle.json"
+        bundle = directory / "clawo" / run / "evidence" / evidence_id / "bundle.json"
         original = json.loads(bundle.read_text())
         publish(bundle, {**original, "runId": "wrong-run"})
         self.assertFalse(self.run_cli("status", run, code=2)["accepted"])
@@ -512,7 +514,7 @@ with Path('/output/active').open('w') as stream:
                 self.wait(boundary.is_file)
                 pid = json.loads(boundary.read_text())["pid"]
                 try:
-                    self.stop_server(crash=True)
+                    os.kill(int((directory / "owner.pid").read_text()), signal.SIGKILL)
                 finally:
                     os.kill(pid, signal.SIGKILL)
                 ledger = json.loads((directory / "attempts.json").read_text())
@@ -525,7 +527,6 @@ with Path('/output/active').open('w') as stream:
                     self.assertFalse(any(check in calls for calls in ledger["calls"].values()))
                 before = self.receipt_inventory(directory)
                 self.assertEqual(sum(p.name == "receipt.json" for p in before), published)
-                self.start_server()
                 self.assertTrue(self.run_cli("status", run)["detached"])
                 self.run_cli("resume", run)
                 self.terminal(run)
@@ -538,7 +539,31 @@ with Path('/output/active').open('w') as stream:
                 self.assertEqual(sum(p.name == "invocation.json" for p in after), 3)
                 self.assertEqual({p: after[p] for p in before}, before)
 
-    def test_clawo_terminal_barrier_over_http(self):
+    def test_graceful_shutdown_allows_resume_or_detached_cancel(self):
+        for action, expected in (("resume", "completed"), ("cancel", "cancelled")):
+            with self.subTest(action=action):
+                run = "suspend-" + action
+                directory = self.protected / "runs" / run
+                directory.mkdir(mode=0o700)
+                client = Clawo({"runner": runner_config({}), "run_dir": str(directory), "run_id": run})
+                check = {"id": "wait", "required": True, "spec": {"type": "command", "cmd": sys.executable,
+                         "args": ["-I", "-c", "import time; time.sleep(1)"]}}
+                spec = {"name": run, "nodes": [{"id": "final", "kind": "verifier", "contract": "run"}],
+                        "contract": {"checks": [check]}}
+                start = client.request("start", spec=spec, cwd=str(self.target))
+                self.wait(lambda: client.state()[0]["state"] == "verifying")
+                os.kill(start["pid"], signal.SIGTERM)
+                self.wait(lambda: not (directory / "runner.sock").exists())
+                record, detached = client.state()
+                self.assertTrue(detached)
+                self.assertTrue(record["suspended"])
+                client.request(action)
+                self.wait(lambda: not (directory / "runner.sock").exists())
+                record, detached = client.state()
+                self.assertFalse(detached)
+                self.assertEqual(record["state"], expected)
+
+    def test_clawo_terminal_barrier_without_http(self):
         def command(code):
             return {"id": "probe", "required": True, "spec": {"type": "command", "cmd": sys.executable,
                                                               "args": ["-I", "-c", f"raise SystemExit({code})"]}}
@@ -550,9 +575,13 @@ with Path('/output/active').open('w') as stream:
             ("masks-final", [{**final, "onFailure": "continue"}, stage], False),
         ):
             with self.subTest(run=run):
-                response = self.http("POST", "/workflow/new", {"spec": {"name": run, "nodes": nodes,
-                                     "contract": {"checks": [command(1)]}}, "cwd": str(self.target), "runId": run})
-                self.assertTrue(response.get("ok"), response)
+                directory = self.protected / "runs" / run
+                directory.mkdir(mode=0o700)
+                binding = {"runner": runner_config({}), "run_dir": str(directory), "run_id": run}
+                publish(directory / "binding.json", binding)
+                spec = {"name": run, "nodes": nodes, "contract": {"checks": [command(1)]}}
+                response = Clawo(binding).request("start", spec=spec, cwd=str(self.target))
+                self.assertEqual(response["runId"], run)
                 record = self.terminal(run)
                 self.assertEqual(record["nodes"]["stage"]["state"], "succeeded")
                 self.assertEqual(record["state"], "failed")

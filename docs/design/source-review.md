@@ -50,4 +50,4 @@ RBA 先跑可复现的基线，再冻结验收。其 `goal/clawo/run.sh` 把 Jud
 
 ## 探针与当前测试的边界
 
-以上记录以表中固定提交和 Clawo 8.6.0 为准。当前仓库的 [CPU 集成测试](../local-cpu-testing.md) 另行覆盖 Clawo HTTP 启动、阶段路由、证据关联和中断恢复，使用替代的 Goal 执行器和设备夹具。真实 Agent、Linux 多用户隔离、GPU 作业回收和双环境训练仍需按部署验证。
+以上记录以表中固定提交和 Clawo 8.6.0 为准。当前仓库的 [CPU 集成测试](../local-cpu-testing.md) 另行覆盖 Clawo Runner 启动、阶段路由、证据关联和中断恢复，使用替代的 Goal 执行器和设备夹具。真实 Agent、Linux 多用户隔离、GPU 作业回收和双环境训练仍需按部署验证。

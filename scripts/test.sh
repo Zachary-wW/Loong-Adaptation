@@ -18,7 +18,10 @@ for skill in model-adaptation precision-alignment vla-model-eval-adapter; do
   test -f ".agents/skills/$skill/SKILL.md"
 done
 
-# Set WORKFLOW_CLAWO_PACKAGE to run the pinned Clawo HTTP tests.
+# Exercise the native Goal executor separately from the CPU integration fixtures.
+if [ -n "${WORKFLOW_CLAWO_PACKAGE:-}" ]; then
+  node tests/workflow/fixtures/kernel-probe.mjs
+fi
 "$python" -B -m unittest discover -s tests -t . -p 'test_*.py' -v
 
 if [ "$mode" = all ]; then

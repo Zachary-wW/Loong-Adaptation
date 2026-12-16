@@ -117,6 +117,6 @@ receipts/<candidate_id>/<check_id>/<attempt_id>/receipt.json
 ./scripts/test.sh all
 ```
 
-`core` 不依赖 recipe。`all` 自动发现 `recipes/*/tests/`。Clawo HTTP 和 Linux namespace 测试是可选的，详见[本地 CPU 测试](local-cpu-testing.md)。
+`core` 不依赖 recipe。`all` 自动发现 `recipes/*/tests/`。Clawo Runner 和 Linux namespace 测试是可选的，详见[本地 CPU 测试](local-cpu-testing.md)。
 
 命令结果应记录操作用户、源码树摘要、Python 与 Node.js 版本、Clawo 包摘要、跳过项和输出目录。不要把本地夹具结果写成真实 GPU 结果。

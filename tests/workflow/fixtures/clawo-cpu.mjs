@@ -1,18 +1,33 @@
-// CPU repro only. Use Clawo's server, storage, router, and verifier unchanged.
+// CPU repro only. Preload in the actual runner. No test hooks in the production entry.
 import { readFileSync, appendFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { Server } from 'node:net';
 
-const [pkg, port, fixture] = process.argv.slice(2);
-const version = JSON.parse(readFileSync(join(pkg, 'package.json'))).version;
-if (version !== '8.6.0') throw Error(`expected Clawo 8.6.0, got ${version}`);
-const load = (file) => import(pathToFileURL(join(pkg, 'dist/src', `${file}.js`)));
-const { EmbeddedServer } = await load('embedded-server');
-const { SessionManager } = await load('session-manager');
-const manager = new SessionManager();
-manager.kernel.setExecutor('goal', async (spec, ctx) => {
-  const directory = join(fixture, 'runs', ctx.runId);
+// Fail the fixture if Clawo or the runner ever reintroduces a TCP listener.
+const listen = Server.prototype.listen;
+Server.prototype.listen = function (address, ...args) {
+  if (address !== 'runner.sock' && address?.path !== 'runner.sock') {
+    throw Error('the staged Workflow may only listen on its private Unix socket');
+  }
+  return listen.call(this, address, ...args);
+};
+
+const pkg = process.argv[2];
+const { SessionManager } = await import(pathToFileURL(join(pkg, 'dist/src/session-manager.js')));
+if (!process.env.MODELADAPTER_TEST_MANAGED) await import('./crash.mjs');
+for (const method of ['workflowStart', 'workflowResume']) {
+  const original = SessionManager.prototype[method];
+  SessionManager.prototype[method] = function (...args) {
+    writeFileSync('owner.pid', String(process.pid));
+    this.kernel.setExecutor('goal', draft);
+    return original.apply(this, args);
+  };
+}
+
+async function draft(spec, ctx) {
+  const directory = process.cwd();
   const file = join(directory, 'goals.jsonl');
   appendFileSync(file, `${JSON.stringify(spec.id)}\n`);
   const scenario = process.env.MODELADAPTER_TEST_MANAGED;
@@ -38,6 +53,7 @@ manager.kernel.setExecutor('goal', async (spec, ctx) => {
     return { ok: true, output: 'CPU candidate draft ready' };
   }
   const plan = JSON.parse(readFileSync(join(directory, 'plan.json')));
+  if (plan.pause) await new Promise(resolve => setTimeout(resolve, 1500));
   if (plan.candidate_probe && spec.id === 'adaptation-goal') {
     const [script, output, ...targets] = plan.candidate_probe;
     const probe = spawnSync(process.execPath, ['--permission', `--allow-fs-read=${script}`,
@@ -52,7 +68,4 @@ manager.kernel.setExecutor('goal', async (spec, ctx) => {
     if (binding.status !== 0) return { ok: false, error: binding.stderr.toString() };
   }
   return { ok: true, output: 'CPU Goal fixture completed' };
-});
-const server = new EmbeddedServer(manager, Number(port), '127.0.0.1');
-await server.start();
-console.log(`READY Clawo ${version}`);
+}

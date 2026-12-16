@@ -6,7 +6,7 @@
 
 - Python 3.10 或更新版本。
 - `requirements.txt` 中的依赖。
-- 运行 Clawo HTTP 集成测试时使用 Node.js 22 和 `@enderfga/claw-orchestrator@8.6.0`。
+- 运行 Clawo Runner 集成测试时使用 Node.js 22 和 `@enderfga/claw-orchestrator@8.6.0`。
 - 运行 Linux namespace 测试时使用 operator 提供的 bubblewrap 和 `/usr/bin` 系统 Python。
 
 从仓库根目录安装依赖。
@@ -21,7 +21,7 @@ python3 -m pip install -r requirements.txt
 export WORKFLOW_CLAWO_PACKAGE=/path/to/node_modules/@enderfga/claw-orchestrator
 ```
 
-使用固定版本。未设置时，依赖 Clawo HTTP 服务的测试会跳过。
+使用固定版本。未设置时，依赖 Clawo 运行时的测试会跳过。
 
 ## 运行测试
 
@@ -39,12 +39,26 @@ export WORKFLOW_CLAWO_PACKAGE=/path/to/node_modules/@enderfga/claw-orchestrator
 
 新增或删除 recipe 不需要修改 `scripts/test.sh`。每个 recipe 的测试目录使用独立发现调用，测试模块名不会跨 recipe 冲突。
 
-Clawo HTTP 集成测试：
+Clawo Runner 集成测试：
 
 ```sh
 WORKFLOW_CLAWO_PACKAGE="$WORKFLOW_CLAWO_PACKAGE" \
   ./scripts/test.sh all
 ```
+
+设置包路径后，脚本先运行原生 Goal 对照探针。日志中 `without-steer` 预期为 `failed`，因为已结束的 Goal 没有收到回修指令。`with-steer` 应为 `completed` 并产生两次目标下发。探针通过后再运行 Python 测试。
+
+分阶段 Workflow 无需启动 `clawo serve`。CPU 测试会拒绝 Runner 通过 Node 监听 TCP 端口。只复查启动、退出、恢复和取消时，可以从仓库根目录运行以下命令，保留上面的包路径变量。
+
+```sh
+python3 -B -m unittest -v \
+  tests.workflow.test_workflow.WorkflowTests.test_start_status_final_and_protected_paths \
+  tests.workflow.test_workflow.WorkflowTests.test_graceful_shutdown_allows_resume_or_detached_cancel \
+  tests.workflow.test_workflow.WorkflowTests.test_cancel_and_offline_state_without_live_dispatch \
+  tests.workflow.test_workflow.WorkflowLocalTests.test_owner_exit_after_connect_only_retries_offline_reads
+```
+
+在有 `lsof` 的机器上，可用 `lsof -nP -p "$RUNNER_PID"` 查看运行中进程的描述符。应能看到 `runner.sock`，没有 TCP 监听端口。任务结束后检查 socket 已消失，再用 `python3 -m goal.workflow status` 核对当前证据。详见[内核接入与验证](design/clawo-embedded.md)。
 
 Linux namespace 测试：
 
@@ -61,7 +75,7 @@ MODELADAPTER_TEST_BWRAP=/absolute/path/to/bwrap \
 | --- | --- |
 | `tests/task` | Schema、路径、Preflight、Freeze、BASE 失败、TARGET 记录 |
 | `tests/judge` | Functional、Data、Numerics、Integrity、回执、过期和 CPU 隔离 |
-| `tests/workflow` | Clawo HTTP、候选快照、修复分流、Final、作业恢复和取消 |
+| `tests/workflow` | Clawo Runner、候选快照、修复分流、Final、作业恢复和取消 |
 | `tests/integration` | Goal、Delivery、边界、原生 Goal 契约和回执重放 |
 | `recipes/*/tests` | 各模型包的 CPU 样本、绑定、采集和启动夹具 |
 
@@ -93,7 +107,7 @@ Recipe 测试由脚本按目录发现。需要单独调试某个文件时，从�
 
 | 现象 | 处理 |
 | --- | --- |
-| Clawo HTTP 用例跳过 | 设置 `WORKFLOW_CLAWO_PACKAGE` |
+| Clawo Runner 用例跳过 | 设置 `WORKFLOW_CLAWO_PACKAGE` |
 | Clawo 版本不符 | 使用固定 8.6.0 包并核对摘要 |
 | 端口绑定失败 | 检查回环网络和本机防火墙 |
 | 找不到模块 | 从仓库根目录运行，核对依赖和测试包路径 |

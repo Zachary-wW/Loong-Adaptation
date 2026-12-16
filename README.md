@@ -162,6 +162,8 @@ CPU 夹具回执始终带 `evidence_kind: local_fixture` 和 `formal_acceptance:
 
 零 GPU 夹具使用 `local_fixture`。正式训练需要 `official_base` 冻结、独立身份和 [TARGET bridge 配置](goal/workflow/README.md#formal-target-workflow)。分用户部署使用 `transport: stdio`，Judge 和 launch 分别保管私有证据。启动、查询和恢复时使用同一个绝对路径 `RUN_ROOT` 和同一个 run ID。
 
+分阶段 Workflow 自动启动本次运行的 Clawo 进程，无需 `clawo serve`。使用 Node.js 22 和固定的 Clawo 8.6.0。在 `WORKFLOW_CONFIG` 中设置 `clawo_package` 的绝对路径，也可以通过 `WORKFLOW_CLAWO_PACKAGE` 提供。新配置需移除 `clawo_url` 和 `token_file`。历史运行仍使用启动时的源码和环境。
+
 ```sh
 python3 -m goal.workflow start \
   --root RUN_ROOT \
@@ -173,7 +175,7 @@ python3 -m goal.workflow status --root RUN_ROOT --run-id RUN_ID
 python3 -m goal.workflow resume --root RUN_ROOT --run-id RUN_ID
 ```
 
-`status` 用于查询现有运行。仅在运行已脱离且尚未结束时使用 `resume`。Workflow 自动调用 Judge。单独复核时，先将 `MODELADAPTER_JUDGE_ROOT` 和 `MODELADAPTER_RUN_ID` 设为受保护的根目录和运行 ID，确保 Runtime 已绑定当前检查的 attempt。
+`status` 用于查询现有运行。仅在运行已脱离且尚未结束时使用 `resume`。要取消运行，使用 `python3 -m goal.workflow cancel --root RUN_ROOT --run-id RUN_ID`，随后核实终态和资源释放。Workflow 自动调用 Judge。单独复核时，先将 `MODELADAPTER_JUDGE_ROOT` 和 `MODELADAPTER_RUN_ID` 设为受保护的根目录和运行 ID，确保 Runtime 已绑定当前检查的 attempt。
 
 ```sh
 python3 -m judge verify \
@@ -238,7 +240,7 @@ recipes/my-model/
 ./scripts/test.sh all
 ```
 
-完整模式先运行核心测试，再自动发现 `recipes/*/tests/`。新增 recipe 不需要修改测试脚本。Clawo HTTP 测试还需要 Node.js 22 和固定的 `@enderfga/claw-orchestrator@8.6.0`。
+完整模式先运行核心测试，再自动发现 `recipes/*/tests/`。新增 recipe 不需要修改测试脚本。Clawo Runner 测试还需要 Node.js 22 和固定的 `@enderfga/claw-orchestrator@8.6.0`。
 
 ```sh
 WORKFLOW_CLAWO_PACKAGE=/path/to/node_modules/@enderfga/claw-orchestrator \

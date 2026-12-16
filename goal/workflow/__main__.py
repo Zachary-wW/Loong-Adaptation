@@ -21,7 +21,8 @@ from task.schema import canonical
 
 from goal.workflow.attempts import Attempts, disposition
 from goal.workflow.candidate import capture, inventory
-from goal.workflow.io import Blocked, Clawo, RemoteError, endpoint, ident, locked, read, require, safe, save, sha
+from goal.workflow.io import (RUNNER, Blocked, Clawo, RemoteError, ident, locked, read, require,
+                              runner_config, runner_env, safe, save, sha)
 from goal.workflow.runtime import fresh, record, runtime
 from goal.workflow.spec import CLAWO_INTEGRITY, CLAWO_VERSION, FINAL, STAGES, compile_spec
 from goal.workflow.target_bridge import configure as configure_target_bridge, verify as verify_target_bridge
@@ -30,7 +31,7 @@ TERMINAL = {"completed", "failed", "cancelled"}
 
 
 def fingerprint():
-    return sha(canonical({p.name: sha(p.read_bytes()) for p in sorted(ENTRY.parent.glob("*.py"))}))
+    return sha(canonical({p.name: sha(p.read_bytes()) for p in [*ENTRY.parent.glob("*.py"), RUNNER]}))
 
 
 def run_directory(root, run_id, *, create=False):
@@ -114,18 +115,14 @@ def start(args, directory):
     checks = [ident(check) for check in checks if check != FINAL]
     cwd = Path(task["transplant_path"]).resolve(strict=True)
     tool_cwd = safe(Path(config.get("tool_cwd", str(SOURCE))))
-    endpoint(config["clawo_url"])
     scheduler_files = config.get("scheduler_files", [])
     scheduled = config.get("scheduled_checks", [])
     require(isinstance(scheduled, list) and set(scheduled) <= set(checks), "scheduled check is not required")
     scheduler = command(config["scheduler_argv"], tool_cwd, scheduler_files) if scheduled else None
-    token_file = config.get("token_file")
     python = sys.executable
     protected = [root, frozen, tool_cwd, SOURCE, Path(python).resolve(), Path(args.config).resolve()]
     if scheduler:
         protected.extend(Path(p).resolve() for p in scheduler["files"])
-    if token_file:
-        protected.append(safe(Path(token_file)))
     if evidence_kind == TARGET:
         require(managed, "formal TARGET Workflow requires a managed collector")
     if managed:
@@ -155,7 +152,6 @@ def start(args, directory):
     budget = task["budget"]
     binding.update({"cwd": str(cwd), "checks": checks,
                "clawo_version": CLAWO_VERSION, "clawo_integrity": CLAWO_INTEGRITY,
-               "clawo_url": config["clawo_url"], "token_file": token_file,
                "python": python, "python_digest": sha(Path(python).read_bytes()),
                "entry": str(ENTRY), "engine": config.get("engine", "codex"),
                "tool_cwd": str(tool_cwd), "scheduler_files": scheduler_files,
@@ -163,20 +159,23 @@ def start(args, directory):
                "scheduled_checks": scheduled,
                "wall_ms": max(1, int(budget["max_wall_seconds"] * 1000)), "repair_limit": budget["max_repair_rounds"],
                "deadline": time.time() + budget["max_wall_seconds"]})
+    if not managed:
+        with runtime(directory, binding) as (current, _):
+            fresh(current)
+    runner = runner_config(config)
+    require(not any(overlaps(cwd, Path(runner[k])) for k in ("node", "clawo_package")),
+            "candidate cwd overlaps Clawo runtime")
+    binding["runner"] = runner
+    version = subprocess.check_output([runner["node"], "--version"], env=runner_env(), timeout=5)
+    require(version.startswith(b"v22."), "requires Node.js 22")
     if managed:
         binding["collector_timeout"] = config["collector"]["timeout_seconds"]
         binding["skills"] = str(SOURCE / "skills")
         prepare_candidate(directory, binding, task, collector, config["expected"], config.get("cpu_sandbox"))
-    else:
-        # The standalone fixture tests supply an already-created Runtime.
-        # Reject a stale/formal record before the external health request.
-        with runtime(directory, binding) as (current, _):
-            fresh(current)
     spec = compile_spec(binding)
     binding["spec_digest"] = sha(canonical(spec))
     binding["final_contract_digest"] = sha(canonical(spec["contract"]))
-    http = Clawo(binding)
-    require(http.request("/health").get("version") == CLAWO_VERSION, f"requires Clawo {CLAWO_VERSION}")
+    clawo = Clawo(binding)
     if evidence_kind == TARGET:
         # Starting or inspecting a run never spends GPU time. The first
         # dispatched verifier binds a TARGET job only after capturing the
@@ -204,8 +203,8 @@ def start(args, directory):
         with runtime(directory, binding) as (current, _):
             if managed:
                 Attempts(binding).write_handoff(current, "adaptation", {})
-    # If the response is lost, never fire another POST /new for this binding.
-    reply = http.request("/workflow/new", {"spec": spec, "cwd": binding["cwd"], "runId": directory.name})
+    # If the response is lost, never repeat the start for this binding.
+    reply = clawo.request("start", spec=spec, cwd=binding["cwd"])
     require(reply.get("runId") == directory.name, "Clawo start returned a different run")
     return {"run_id": directory.name, "state": reply.get("state"), "evidence_kind": binding["evidence_kind"]}
 
@@ -233,6 +232,7 @@ def load(directory):
         require(binding.get("write_paths"), "formal Workflow lacked frozen write paths")
         require(verify_target_bridge(binding) == binding.get("target_bridge"),
                 "trusted TARGET bridge changed")
+    require(runner_config(binding["runner"]) == binding["runner"], "bound Clawo runtime changed")
     return binding
 
 
@@ -255,8 +255,9 @@ def settle_bound_target(binding, directory):
     return True
 
 
-def checked_state(binding, http):
-    run, detached = http.state()
+def checked_state(binding, clawo, *, live=False):
+    run, detached = clawo.state(live=live)
+    require(not live or not detached, "Clawo verifier owner detached")
     spec = run["spec"]
     expected = compile_spec(binding)
     # Clawo normalizes each contract and writes the run-level cwd into the spec.
@@ -318,15 +319,23 @@ def handoff(binding, run, detached, attempts, current):
 
 def run_command(args):
     directory = run_directory(args.root, args.run_id, create=args.action == "start")
+    # A verifier may hold workflow.lock while waiting for its collector. Cancel
+    # through the owner independently, without modifying the local attempt ledger.
+    if args.action == "cancel":
+        binding = load(directory)
+        clawo = Clawo(binding)
+        run, _ = checked_state(binding, clawo)
+        cancelled = run["state"] not in TERMINAL and clawo.request("cancel").get("cancelled") is True
+        print(canonical({"run_id": directory.name, "cancelled": cancelled}).decode(), end="")
+        return 0 if cancelled else 2
     with locked(directory, "workflow.lock"):
         if args.action == "start":
             print(canonical(start(args, directory)).decode(), end="", flush=True)
             return 0
         binding = load(directory)
-        http = Clawo(binding)
+        clawo = Clawo(binding)
         try:
-            require(http.request("/health").get("version") == CLAWO_VERSION, f"requires Clawo {CLAWO_VERSION}")
-            run, detached = checked_state(binding, http)
+            run, detached = checked_state(binding, clawo, live=args.action == "dispatch")
         except RemoteError as exc:
             raise Blocked(f"cannot reconcile Clawo start or state; no new run submitted: {exc}") from exc
         if args.action == "dispatch":
@@ -340,9 +349,9 @@ def run_command(args):
         bound = settle_bound_target(binding, directory)
         if args.action == "resume" and run["state"] not in TERMINAL and detached:
             require(time.time() < binding["deadline"], "workflow wall budget exhausted")
-            reply = http.request(f"/workflow/{binding['run_id']}/resume", {})
+            reply = clawo.request("resume")
             require(reply.get("runId") == binding["run_id"] and not reply.get("contractDrift"), "Clawo resume binding changed")
-            run, detached = checked_state(binding, http)
+            run, detached = checked_state(binding, clawo)
         if not bound:
             attempts = read(directory / "attempts.json", missing={})
             target_error = attempts.get("target_error")
@@ -371,7 +380,7 @@ def run_command(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
-    for name in ("start", "status", "resume"):
+    for name in ("start", "status", "resume", "cancel"):
         cmd = sub.add_parser(name)
         cmd.add_argument("--root", required=True)
         cmd.add_argument("--run-id", required=True)

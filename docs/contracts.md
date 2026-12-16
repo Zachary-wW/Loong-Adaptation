@@ -70,7 +70,9 @@ Judge 的入口为 `python -m judge verify --task-id ID --candidate-id ID --chec
 | INCONCLUSIVE | 3 | 保留证据，补齐可比条件或交任务所有者决定 |
 | NOT_RUN | 4 | 补跑必选检查或阻塞 |
 
-可信 `start` 进程用 `POST /workflow/new` 提交 `{spec, cwd, runId}`，以 `spec.contract` 作为运行级 Contract。Clawo Command Check 使用默认 `expectExit=0`，正式检查为 required。阶段 Router 用 `node_succeeded` 区分前序 Gate 成败。失败分支由独立的 inline Verifier 调用可信路由谓词。谓词核对当前候选、检查和尝试；诊断和预算都满足才放行修复。路由谓词不产出验收 PASS。无匹配时保留诊断，由 Runtime 报告阻塞或失败。Agent 自报和 stdout 不作为放行依据。
+可信 `start` 进程先保存绑定，再通过继承的私有通道启动该运行专属的 Node.js Runner，由 Clawo 的 `SessionManager.workflowStart(spec, {cwd, runId})` 启动内核，以 `spec.contract` 作为运行级 Contract。验证回调和回修指令通过受保护的 Unix socket 联系当前持有者。进程退出后可以读取原状态和证据，只有确认运行脱离后才能用原 ID 恢复。启动结果不确定时禁止重复提交。
+
+Clawo Command Check 使用默认 `expectExit=0`，正式检查为 required。阶段 Router 用 `node_succeeded` 区分前序 Gate 成败。失败分支由独立的 inline Verifier 调用可信路由谓词。谓词核对当前候选、检查和尝试；诊断和预算都满足才放行修复。路由谓词不产出验收 PASS。无匹配时保留诊断，由 Runtime 报告阻塞或失败。Agent 自报和 stdout 不作为放行依据。
 
 Final Contract 只调用 `accept`，不新启 GPU；结单前复核候选仍有效。最终成功同时要求 Clawo `state=completed`、`outcome=verified`、`runContractVerdict.passed=true`，以及当前候选的正式 `accept` 回执。阶段 PASS 不能覆盖 Final Contract。必选检查缺项时不能通过。
 

@@ -11,7 +11,7 @@ case "${1-}" in
         echo "Usage: scripts/run.sh {prepare|preflight} --task task.yaml --output RUN_DIR [--allow-fixture]" >&2
         echo "       scripts/run.sh verify --frozen RUN_DIR" >&2
         echo "       scripts/run.sh target --frozen RUN_DIR --binding target-binding.json --output EVIDENCE_DIR" >&2
-        echo "Use python3 -m goal.workflow start|status|resume for Clawo lifecycle commands." >&2
+        echo "Use python3 -m goal.workflow start|status|resume|cancel for Clawo lifecycle commands." >&2
         exit 2
         ;;
 esac
