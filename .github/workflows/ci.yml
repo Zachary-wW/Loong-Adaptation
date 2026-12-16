@@ -17,19 +17,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
       - name: Install CPU test dependencies
         run: |
           python3 -m pip install -r requirements.txt
-          npm install --prefix "$RUNNER_TEMP/clawo" --no-audit --ignore-scripts --no-fund @enderfga/claw-orchestrator@8.6.0
+          archive="$RUNNER_TEMP/clawo.tgz"
+          curl -fsSL --retry 3 https://registry.npmjs.org/@enderfga/claw-orchestrator/-/claw-orchestrator-8.6.0.tgz -o "$archive"
+          test "$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)" = 'kNgJHVR5t/2BYMa9Vhsj3cjy9z9IgNuniaJILB0fYQEYNoPyV3nYG22/KXfiHi5CAANFkwpMQBCOVVVf//ClVQ=='
+          npm install --prefix "$RUNNER_TEMP/clawo" --no-audit --ignore-scripts --no-fund "$archive"
           echo "WORKFLOW_CLAWO_PACKAGE=$RUNNER_TEMP/clawo/node_modules/@enderfga/claw-orchestrator" >> "$GITHUB_ENV"
       - name: Test core, Clawo and all recipes
         run: ./scripts/test.sh all
