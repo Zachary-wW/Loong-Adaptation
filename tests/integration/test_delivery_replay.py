@@ -10,12 +10,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 from scripts.delivery.errors import DeliveryError
 from scripts.delivery.evidence import _task_contract
 from scripts.delivery.io import canonical, digest, identity
+from scripts.delivery.performance import StepRecorder
 from scripts.delivery.service import export, replay
 from scripts.delivery.snapshot import judge_snapshot_digest, task_fingerprint
 
@@ -518,13 +520,137 @@ class DeliveryReplayTests(unittest.TestCase):
         self.assertIn("src/module.py", description)
         self.assertNotIn("./scripts/test.sh core", description)
         self.assertLessEqual(len(description.splitlines()), 40)
+        self.assertIn("未找到完整、可配对的性能记录", description)
+        self.assertEqual(payload["performance"]["status"], "NOT_RUN")
+        self.assertIn("最大绝对差 0.001", description)
         changes = (output / "changes.md").read_text(encoding="utf-8")
         self.assertIn("src/module.py", changes)
         self.assertIn("abs(TARGET.total_loss - BASE.total_loss) < 0.01", changes)
         self.assertNotIn("./scripts/test.sh core", changes)
         report = (output / "report/adaptation-report.md").read_text(encoding="utf-8")
-        self.assertIn("| Step | Rank 覆盖 | 逐 step 最大差 |", report)
-        self.assertIn("max_rank abs(TARGET.total_loss - BASE.total_loss) < 0.01", report)
+        self.assertEqual([line for line in report.splitlines() if line.startswith("## ")],
+                         ["## 1. 参考资料", "## 2. 适配详情", "## 3. 对比测试"])
+        self.assertIn("| Step | Rank | 参考代码库 | LoongForge | 绝对差 |", report)
+        self.assertIn("4/4 个位置通过", report)
+        self.assertNotIn("Contract SHA-256", report)
+        self.assertNotIn("/base/repo", report)
+        self.assertIn("缺少逐项适配说明", report)
+
+    def test_log_observations_are_normalized_and_do_not_claim_steady_state(self):
+        fixture = self.fixture()
+        base = fixture.frozen / "baseline/run-001/stderr.log"
+        target = fixture.target / "numerics/run-001/train.log"
+        base.write_text("Step[1/2] eta: 0, time: 2.000, speed: 1.000, cpu_mem: 10 GB\n"
+                        "Step[2/2] time: 0.500, speed: 4.000\n"
+                        "Pipeline profile window_step[1-2] step_total: 9.0s/step")
+        log = "".join(
+            f"iteration {i}/ 2 | consumed samples: {2*i} | elapsed time per iteration (ms): {ms} | "
+            f"throughput (samples/sec/per_device): {rate} | global batch size: 2 |\n"
+            for i, ms, rate in [(1, "1000.0", "1.000"), (2, "400.0", "2.500")]
+        )
+        target.write_text(log)
+        replay(fixture.bundle, self.output(), now=NOW)
+        report = (self.output() / "report/adaptation-report.md").read_text()
+        self.assertIn("| 1 | 1 | 0.5000 | 0.4000 | -20.00% | 4.000 | 5.000 |", report)
+        self.assertIn("无法据此判断稳态性能", report)
+        self.assertNotIn("未找到完整、可配对的性能记录", report)
+        payload = json.loads((self.output() / "report/adaptation-report.json").read_text())
+        self.assertEqual(payload["performance"]["status"], "NOT_RUN")
+        self.assertEqual(payload["log_timing"]["runs"][0]["target"]["sha256"],
+                         hashlib.sha256(target.read_bytes()).hexdigest())
+        self.assertTrue(any(s["path"].endswith("/train.log") for s in payload["sources"]))
+        for index, invalid in enumerate((log + log, log.splitlines()[0],
+                                         log.replace("size: 2", "size: 1"),
+                                         log.replace("2.500", "5.000"), "")):
+            target.write_text(invalid)
+            path = self.output(f"invalid-{index}")
+            replay(fixture.bundle, path, now=NOW)
+            self.assertIsNone(json.loads((path / "report/adaptation-report.json").read_text())["log_timing"])
+
+    def test_agent_work_log_changes_are_read_only_from_verified_snapshot(self):
+        fixture = self.fixture()
+        row = {"source": "source@abc", "target": "src/module.py",
+               "component": "训练入口", "change": "沿用原始优化器。"}
+        note = "agent notes\n```adaptation-changes\n" + json.dumps([row]) + "\n```\n"
+        (fixture.snapshot / "WORK_LOG.md").write_text(note)
+        fixture.candidate_fingerprint = task_fingerprint(fixture.snapshot)
+        fixture.snapshot_digest = judge_snapshot_digest(fixture.snapshot)
+        fixture._create_target()
+        fixture._create_judge()
+        replay(fixture.bundle, self.output(), snapshot=fixture.snapshot, now=NOW)
+        report = (self.output() / "report/adaptation-report.md").read_text()
+        self.assertIn("### 训练入口", report)
+        self.assertIn("沿用原始优化器。", report)
+        self.assertNotIn("agent notes", report)
+        self.assertNotIn("缺少逐项适配说明", report)
+        (fixture.snapshot / "WORK_LOG.md").write_text("changed")
+        with self.assertRaisesRegex(DeliveryError, "fingerprint"):
+            replay(fixture.bundle, self.output("tampered"), snapshot=fixture.snapshot, now=NOW)
+
+    def test_step_recorder_omits_failed_steps(self):
+        events = []
+        recorder = StepRecorder(lambda: events.append("sync"), lambda: events.append("reset"), lambda: 77)
+        with mock.patch("scripts.delivery.performance.perf_counter_ns", side_effect=[5, 12, 13]):
+            with recorder.step():
+                events.append("update")
+            with self.assertRaises(RuntimeError), recorder.step():
+                raise RuntimeError("failed step")
+        self.assertEqual(recorder.samples, [{"ns": 7, "peak_bytes": 77}])
+        self.assertEqual(events[:4], ["sync", "reset", "update", "sync"])
+
+    def test_paired_performance_is_advisory_and_bound_to_candidate(self):
+        fixture = self.fixture()
+        replay(fixture.bundle, self.output("first"), now=NOW)
+        original = json.loads((self.output("first") / "report/adaptation-report.json").read_text())
+        perf = {key: original["evidence"][key] for key in ("candidate_id", "contract_digest")}
+        spec = dict(hardware="test", parallelism="fsdp", sample_plan_sha256=HEX_A,
+                    precision="bf16", seed=7, global_batch=2, world_size=2,
+                    warmup_steps=1, measured_steps=2)
+        for side, scale in (("base", 1), ("target", 2)):
+            ranks = {
+                str(rank): [
+                    {"ns": 9999999999, "peak_bytes": 99 * 2**30},
+                    {"ns": 1000000 * scale * (rank + 1), "peak_bytes": 2**30},
+                    {"ns": 4000000 * scale, "peak_bytes": (rank + 1) * 2**30},
+                ] for rank in range(2)
+            }
+            perf[side] = {"workload": dict(spec), "runs": [ranks]}
+        metadata = self.root / "perf.json"
+        row = {"source": "native@deadbee/train.py", "target": "src/module.py", "change": "复用训练器"}
+        value = {"schema_version": "1", "performance": perf,
+                 "migration": {"changes": [row], "notes": ["一", "二", "三", "四", "五"]}}
+        _write(metadata, value)
+        replay(fixture.bundle, self.output(), metadata=metadata, now=NOW)
+        payload = json.loads((self.output() / "report/adaptation-report.json").read_text())
+        self.assertEqual(original["status"], payload["status"])
+        metrics = payload["performance"]["metrics"]
+        self.assertEqual(metrics["samples_s"]["delta_pct"], -50)
+        self.assertEqual(metrics["p50_ms"]["base"], 3)
+        self.assertEqual(metrics["p95_ms"]["target"], 8)
+        self.assertEqual(metrics["peak_gib"]["base"], 2)
+        for name in ("changes.md", "report/adaptation-report.md", "pr-description.md"):
+            doc = (self.output() / name).read_text()
+            for label in ("native@deadbee/train.py", "复用训练器", "-50.00%"):
+                self.assertIn(label, doc)
+        self.assertLessEqual(len(doc.splitlines()), 40)
+        for key, bad in (("hardware", "different"), ("global_batch", 4), ("measured_steps", 3)):
+            perf["target"]["workload"][key] = bad
+            _write(metadata, value)
+            with self.assertRaises(DeliveryError):
+                replay(fixture.bundle, self.output("bad"), metadata=metadata, now=NOW)
+            perf["target"]["workload"][key] = spec[key]
+        for field, key, bad in (
+            (perf, "candidate_id", "other"), (perf, "contract_digest", HEX_A),
+            (perf["base"]["workload"], "measured_steps", 2**64),
+            (perf["target"]["runs"][0], "1", []),
+            (perf["target"]["runs"][0]["0"][1], "ns", 0),
+            (row, "target", "src/absent.py"),
+        ):
+            old, field[key] = field[key], bad
+            _write(metadata, value)
+            with self.assertRaises(DeliveryError):
+                replay(fixture.bundle, self.output("bad"), metadata=metadata, now=NOW)
+            field[key] = old
 
     def test_metadata_pass_claims_do_not_establish_readiness(self):
         fixture = self.fixture()

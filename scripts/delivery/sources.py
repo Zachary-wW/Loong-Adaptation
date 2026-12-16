@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -302,6 +303,7 @@ def load_metadata(path: Path | None) -> dict[str, Any]:
         "references",
         "reproduction",
         "verification",
+        "performance",
     }
     require(set(value) <= allowed, f"metadata contains unknown fields: {sorted(set(value) - allowed)}")
     require(value.get("schema_version") == "1", "metadata schema_version must be '1'")
@@ -325,10 +327,42 @@ def _migration(value: Any) -> None:
     if value is None:
         return
     require(isinstance(value, dict), "metadata.migration must be an object")
-    require(set(value) <= {"status", "notes"}, "metadata.migration has unknown fields")
+    require(set(value) <= {"status", "notes", "changes"}, "metadata.migration has unknown fields")
     if "status" in value:
         text(value["status"], "metadata.migration.status", maximum=100)
     _strings(value.get("notes"), "metadata.migration.notes", maximum=4000)
+    changes = value.get("changes", [])
+    require(isinstance(changes, list) and len(changes) <= 100, "invalid migration changes")
+    for row in changes:
+        required = {"source", "target", "change"}
+        require(isinstance(row, dict) and required <= set(row) <= required | {"component", "related_files"},
+                "migration changes require source, target and change")
+        if "component" in row:
+            text(row["component"], "migration component", maximum=100)
+        related = row.get("related_files", [])
+        require(isinstance(related, list) and len(related) <= 100, "invalid related files")
+        for path in related:
+            relative_path(path, "migration related file")
+        text(row["source"], "migration source")
+        relative_path(row["target"], "migration target")
+        text(row["change"], "migration change", maximum=4000)
+
+
+def snapshot_changes(snapshot: Path, touched: list[Path]) -> list[dict]:
+    """Only read the designated JSON block in an already verified candidate."""
+    path = snapshot / "WORK_LOG.md"
+    if not path.is_file():
+        return []
+    data = read_bytes(path)
+    blocks = re.findall(rb"^```adaptation-changes[ \t]*\r?\n(.*?)^```[ \t]*\r?$",
+                        data, flags=re.MULTILINE | re.DOTALL)
+    if not blocks:
+        return []
+    require(len(blocks) == 1, "ambiguous adaptation-changes blocks in WORK_LOG.md")
+    rows = load_json_bytes(blocks[0], "WORK_LOG.md adaptation-changes")
+    _migration({"changes": rows})
+    touched.append(path)
+    return rows
 
 
 def _history(value: Any) -> None:

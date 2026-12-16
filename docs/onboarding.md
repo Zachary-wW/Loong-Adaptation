@@ -207,6 +207,8 @@ python3 -m task target \
 
 ## 8. 交付
 
+Workflow 结束后单独执行交付命令。先读 `report/adaptation-report.md`，正文依次介绍参考资料、适配详情和对比测试。机器核验细节见同目录的 JSON。工具从冻结任务提取输入，从已核验快照的 `WORK_LOG.md` 读取 Agent 按模块记录的改动。显式传入的 `migration.changes` 优先。两边的训练日志完整且单位可核对时，工具自动展示逐步耗时和全局吞吐。稳态性能和峰值显存需另有配对测量，详见[交付说明](../scripts/delivery/README.md#reader-facing-report)。
+
 从冻结任务、受保护 TARGET、Judge run 和候选补丁生成可移植目录。使用 Workflow 时，`TARGET_EVIDENCE_DIR` 取自受保护的 `run.json` 中的 `target.path`。
 
 ```sh

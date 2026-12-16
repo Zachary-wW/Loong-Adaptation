@@ -38,7 +38,11 @@ base_paths:
   - $artifacts/giga-datasets
   - $artifacts/giga-models
 transplant_path: $root/LoongForge
-landing_dir: loongforge/embodied
+landing_dir: loongforge/models/embodied/giga_brain07
+extra_write_paths:
+  - loongforge/data/embodied/giga_brain07
+  - configs/models/giga_brain07
+  - examples/giga_brain07
 scope: all
 base_env: $base_python
 target_env: $target_python
@@ -49,7 +53,9 @@ EOF
 printf 'RUN=%s\n' "$run"
 ```
 
-`owner-input.yaml` 只接受上面的十个顶层键。`scope: all` 是这份输入的约定，绑定器会生成 `scope: train` 的任务。[任务模板](task.template.yaml)展示生成结果的结构。
+`owner-input.yaml` 需要十个基础字段，可选的 `extra_write_paths` 只填写本次获准修改的额外相对路径。绑定器保留落点和 WORK_LOG.md。涉及公共注册表、训练器或调度器的修改需提前明确写入范围。旧布局继续使用 `landing_dir: loongforge/embodied`。
+
+在 LoongForge `66fbd523` 布局上，采集器按 `models/embodied/registry.py` 选择引擎，检查注册适配器、策略符号和原生采样器，通过 torchrun 调用 `loongforge/train.py`。CPU 检查不加载策略权重。候选仍需按下文输出逐 rank 训练观测，原版示例脚本不提供本仓库的验收证据。`scope: all` 是这份输入的约定，绑定器会生成 `scope: train` 的任务。[任务模板](task.template.yaml)展示生成结果的结构。
 
 接下来按 [BASE 绑定步骤](BASE.md#get-the-owner-inputs)运行采样和绑定命令，完成后回到下方预检。两个命令都会使用当前格式，无需指定版本。已有脚本仍可传 `--schema-version 2`。旧单步脚本需要补齐所有者输入、批准配置、步数和重复次数，并在新目录重新采样。
 

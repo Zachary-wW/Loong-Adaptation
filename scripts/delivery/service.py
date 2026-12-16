@@ -37,8 +37,10 @@ from .io import (
 )
 from .linkage import apply_and_fingerprint, tree_files
 from .patch import inspect_patch
+from .performance import compare_performance
 from .snapshot import verify_snapshot
-from .sources import EvidenceSources, from_bundle, from_explicit, load_metadata
+from .sources import EvidenceSources, from_bundle, from_explicit, load_metadata, snapshot_changes
+from .timing import log_timing
 
 
 def _metadata_defaults(payload: dict[str, Any]) -> dict[str, Any]:
@@ -285,6 +287,30 @@ def _freshness(now: datetime, judge: JudgeEvidence) -> dict[str, Any]:
     }
 
 
+def _report_inputs(task):
+    # Keep host paths, launch environments and credentials out of the review.
+    def describe(item, default):
+        if isinstance(item, str):
+            item = {"path": item}
+        if not isinstance(item, dict):
+            item = {}
+        return {"name": Path(str(item.get("path", ""))).name or default,
+                "version": str(item.get("version") or "")}
+
+    roots = task.get("base_paths") or []
+    entries = roots.items() if isinstance(roots, dict) else enumerate(roots)
+    training = task["training"]
+    return {
+        "model": task.get("model") or task["task_id"],
+        "sources": [describe(item, str(key)) for key, item in entries],
+        "assets": {key: describe(value, key) for key, value in (task.get("assets") or {}).items()},
+        "landing_dir": task.get("landing_dir"),
+        "training": {key: training[key] for key in (
+            "precision", "seed", "micro_batch_size", "gradient_accumulation_steps", "world_size"
+        )},
+    }
+
+
 def _build_payload(
     sources: EvidenceSources,
     metadata_path: Path | None,
@@ -304,6 +330,15 @@ def _build_payload(
         sources, patch, snapshot, judge.record.get("baseline_snapshot_digest"))
 
     touched = [*frozen.touched, *target.touched, *judge.touched, sources.patch]
+    migration = metadata.get("migration") or {}
+    if snapshot and not migration.get("changes"):
+        rows = snapshot_changes(sources.snapshot, touched)
+        if rows:
+            metadata["migration"] = {**migration, "changes": rows}
+    paths = {item.path for item in patch.files}
+    for row in (metadata.get("migration") or {}).get("changes", []):
+        for path in [row["target"], *row.get("related_files", [])]:
+            require(path in paths, f"migration target absent from patch: {path}")
     blockers: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     if frozen.missing_artifacts:
@@ -457,6 +492,9 @@ def _build_payload(
             "write_paths": frozen.contract["write_paths"],
         },
         "evidence": evidence,
+        "inputs": _report_inputs(frozen.task),
+        "log_timing": log_timing(frozen, target, touched),
+        "performance": compare_performance(metadata, evidence, frozen.contract["training"]),
         "comparison": comparison_payload(comparison),
         "comparison_by_step": _comparison_by_step(comparison),
         "comparison_rows": [

@@ -68,6 +68,7 @@ class TaskSources:
     checkpoint: Path
     dataset: Path
     recipe_root: Path
+    extra_write_paths: tuple[str, ...] = ()
 
 
 class _UniqueSafeLoader(yaml.SafeLoader):
@@ -172,14 +173,14 @@ def load_task_input(path: Path) -> TaskSources:
         raise ValueError("owner input must be a mapping")
     keys = set(value)
     missing = OWNER_KEYS - keys
-    extra = keys - OWNER_KEYS
+    extra = keys - OWNER_KEYS - {"extra_write_paths"}
     if missing or extra:
         parts = []
         if missing:
             parts.append(f"missing: {', '.join(sorted(missing))}")
         if extra:
             parts.append(f"unknown: {', '.join(sorted(extra))}")
-        raise ValueError(f"owner input must have exactly ten keys ({'; '.join(parts)})")
+        raise ValueError(f"invalid owner keys ({'; '.join(parts)})")
     if value["model"] != "giga-brain0.7":
         raise ValueError(f"unsupported owner model: {value['model']!r}")
     if value["scope"] != "all":
@@ -212,6 +213,12 @@ def load_task_input(path: Path) -> TaskSources:
         "transplant_path",
     )
     landing = _lexical_relative(value["landing_dir"], "landing_dir")
+    additional = value.get("extra_write_paths", [])
+    if not isinstance(additional, list):
+        raise ValueError("owner extra_write_paths must be a list")
+    extra_paths = tuple(_lexical_relative(item, "extra_write_paths") for item in additional)
+    if len(set((landing, *extra_paths, "WORK_LOG.md"))) != len(extra_paths) + 2:
+        raise ValueError("duplicate owner write path")
     base_env = _existing_executable(
         _lexical_absolute(value["base_env"], "base_env"), "base_env"
     )
@@ -231,6 +238,7 @@ def load_task_input(path: Path) -> TaskSources:
         base_paths=base_paths,
         transplant_path=transplant,
         landing_dir=landing,
+        extra_write_paths=extra_paths,
         base_env=base_env,
         target_env=target_env,
         tokenizer=tokenizer,
@@ -687,7 +695,7 @@ def build_task(
         ],
         "transplant_path": str(sources.transplant_path),
         "landing_dir": sources.landing_dir,
-        "write_paths": [sources.landing_dir, "WORK_LOG.md"],
+        "write_paths": [sources.landing_dir, *sources.extra_write_paths, "WORK_LOG.md"],
         "base_env": {
             "python": str(base_python),
             "python_version": py_version,

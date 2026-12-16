@@ -368,6 +368,11 @@ class _NativeContext:
     loader: Any
     registry: Any
     device: Any
+    split_layout: bool = False
+
+
+def _split_layout(snapshot: Path) -> bool:
+    return (snapshot / "loongforge/models/embodied/registry.py").is_file()
 
 
 def _bootstrap(snapshot: Path) -> dict[str, Any]:
@@ -397,6 +402,25 @@ def _bootstrap(snapshot: Path) -> dict[str, Any]:
 
     torch.set_num_threads(8)
 
+    if _split_layout(snapshot):
+        from loongforge.data.embodied.dataloader import build_dataloader
+        from loongforge.engines.torch.distributed import DistributedContext
+        from loongforge.engines.torch.utils.runtime import set_seed
+        from loongforge.models.catalog import get_model_spec
+        from loongforge.models.embodied.registry import MODEL_REGISTRY, _auto_import_model_modules
+        from loongforge.training.trainer_builder import build_model_trainer
+
+        return {
+            "torch": torch,
+            "build_dataloader": build_dataloader,
+            "MODEL_REGISTRY": MODEL_REGISTRY,
+            "auto_import": _auto_import_model_modules,
+            "get_model_spec": get_model_spec,
+            "DistributedContext": DistributedContext,
+            "build_model_trainer": build_model_trainer,
+            "set_seed": set_seed,
+        }
+
     from loongforge.embodied.data.dataloader import build_dataloader
     from loongforge.embodied.distributed import DistributedContext
     from loongforge.embodied.model.registry import (
@@ -420,7 +444,9 @@ def _bootstrap(snapshot: Path) -> dict[str, Any]:
     }
 
 
-def _native_arguments(contract: dict[str, Any], output_dir: Path) -> list[str]:
+def _native_arguments(
+    contract: dict[str, Any], output_dir: Path, *, split_layout: bool = False, steps: int = 1
+) -> list[str]:
     """Native LoongForge CLI for the frozen contract.
 
     This mirrors the audited check_port probe and the candidate launcher:
@@ -449,14 +475,13 @@ def _native_arguments(contract: dict[str, Any], output_dir: Path) -> list[str]:
     return [
         "--model-name",
         REGISTRY_KEY,
-        "--trainer-type",
-        "FinetuneTrainer",
+        *(["--training-phase", "sft"] if split_layout else ["--trainer-type", "FinetuneTrainer"]),
         "--dataset-format",
         "lerobot_datasets",
         "--dataset-strategy",
         REGISTRY_KEY,
         "--train-iters",
-        "1",
+        str(steps),
         "--per-device-batch-size",
         str(micro_batch),
         "--gradient-accumulation-steps",
@@ -506,7 +531,7 @@ def _native_arguments(contract: dict[str, Any], output_dir: Path) -> list[str]:
         "--wandb-mode",
         "disabled",
         "--activation-checkpoint-module-patterns",
-        "model.paligemma_with_expert.layers.*",
+        "paligemma_with_expert.layers.*" if split_layout else "model.paligemma_with_expert.layers.*",
         "--fsdp-wrap-modules",
         "SiglipEncoderLayer,Gemma2DecoderLayerWithExpert",
         "--fsdp-min-param-num",
@@ -515,6 +540,7 @@ def _native_arguments(contract: dict[str, Any], output_dir: Path) -> list[str]:
         f"data.norm_stats_path={assets['norm_stats']}",
         f"data.tokenizer_model_path={assets['tokenizer']}",
         f"data.fast_tokenizer_path={assets['fast_tokenizer']}",
+        *(["data.num_workers=0", "data.enable_image_aug=false"] if split_layout else []),
         f"data.batch_size_per_gpu={micro_batch}",
         f"model.pretrained={assets['checkpoint']}",
     ]
@@ -526,24 +552,37 @@ def _native_context(
     modules = _bootstrap(snapshot)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    sys.argv = [
-        "loongforge.embodied.train",
-        *_native_arguments(contract, work_dir),
-    ]
-    args, model_cfg, data_cfg = modules["parse_train_args"]()
+    split = _split_layout(snapshot)
+    previous = sys.argv
+    try:
+        sys.argv = [
+            "loongforge.train" if split else "loongforge.embodied.train",
+            *_native_arguments(contract, work_dir, split_layout=split),
+        ]
+        if split:
+            # The engine builder parses argv itself and loads its registered trainers.
+            engine = modules["get_model_spec"](REGISTRY_KEY).engine
+            trainer = modules["build_model_trainer"](engine)
+            args, model_cfg, data_cfg = trainer.training_args, trainer.model_cfg, trainer.data_cfg
+        else:
+            args, model_cfg, data_cfg = modules["parse_train_args"]()
+    finally:
+        sys.argv = previous
     modules["auto_import"]()
 
     registry = modules["MODEL_REGISTRY"]
     if REGISTRY_KEY not in registry:
         raise CollectorError(f"MODEL_REGISTRY has no {REGISTRY_KEY!r} entry")
     registered = registry[REGISTRY_KEY]
-    if ".model.giga_brain07." not in registered.__module__:
+    package = "loongforge.models.embodied" if split else "loongforge.embodied.model"
+    if not registered.__module__.startswith(f"{package}.{REGISTRY_KEY}."):
         raise CollectorError(
             "MODEL_REGISTRY entry does not come from the candidate's giga_brain07 "
             f"model package: {registered.__module__}"
         )
 
-    trainer = modules["build_model_trainer"](args, model_cfg, data_cfg)
+    if not split:
+        trainer = modules["build_model_trainer"](args, model_cfg, data_cfg)
     ctx = modules["DistributedContext"]()
     ctx.init()
     modules["set_seed"](args.seed, False)
@@ -567,6 +606,7 @@ def _native_context(
         loader=loader,
         registry=registered,
         device=ctx.device,
+        split_layout=split,
     )
 
 
@@ -584,7 +624,13 @@ def _functional(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
         "model": context.registry.__name__,
         "trainer": type(context.trainer).__name__,
     }
-    _require_observed(observed, FUNCTIONAL_EXPECTED, "functional")
+    expected = FUNCTIONAL_EXPECTED
+    if context.split_layout:
+        # Check the actual adapter and its policy symbol without loading weights.
+        module = sys.modules[context.registry.__module__]
+        observed["model"] = module.GigaBrain07Policy.__name__
+        expected = {**expected, "registry": "GigaBrain07Registered"}
+    _require_observed(observed, expected, "functional")
     _write_json(output / "functional.json", observed)
     print(
         "functional evidence: " + json.dumps(observed, sort_keys=True),
@@ -651,20 +697,28 @@ def _data(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
     # DistributedContext initializes a single-replica loader on CPU. Construct
     # each native sampler shard explicitly so every rank in the frozen plan is
     # observed, not inferred from rank 0.
-    from loongforge.embodied.data.datasets.giga_brain07.samplers import (
-        GigaBrain07Sampler,
-    )
+    dataset = context.loader.dataset
+    if getattr(context, "split_layout", False):
+        from loongforge.data.embodied.giga_brain07.samplers import GigaBrain07Sampler
+
+        source = dataset
+        options = {"gradient_accumulation_steps": training["gradient_accumulation_steps"]}
+    else:
+        from loongforge.embodied.data.datasets.giga_brain07.samplers import GigaBrain07Sampler
+
+        source = len(dataset)
+        options = {"drop_last": False}
 
     for rank in range(world_size):
         wanted = samples[str(rank)]
         sampler = GigaBrain07Sampler(
-            len(context.loader.dataset),
+            source,
             batch_size=micro_batch,
             num_replicas=world_size,
             rank=rank,
             shuffle=True,
             seed=seed,
-            drop_last=False,
+            **options,
         )
         iterator = iter(sampler)
 
@@ -1255,21 +1309,32 @@ def _publish_observations(
     return len(metric_rows), sum(len(ids) for ids in samples.values())
 
 
+def _training_command(
+    contract: dict[str, Any], snapshot: Path, output: Path, devices: list[str]
+) -> list[str]:
+    if _split_layout(snapshot):
+        # The upstream sweep shell hardcodes optimizer settings and seed. Use
+        # the same native engine entry with the frozen arguments instead.
+        entry = snapshot.resolve() / "loongforge/train.py"
+        if not entry.is_file():
+            raise CollectorError(f"candidate training entry does not exist: {entry}")
+        return [
+            sys.executable, "-m", "torch.distributed.run", "--standalone",
+            "--nproc-per-node", str(len(devices)), str(entry),
+            *_native_arguments(contract, output / "train", split_layout=True,
+                               steps=_training(contract)["steps"]),
+        ]
+    script = snapshot.resolve() / "examples/embodied/giga_brain07/run_giga_brain07_a2d_finetune.sh"
+    if not script.is_file():
+        raise CollectorError(f"candidate training launcher does not exist: {script}")
+    return ["bash", str(script), "--gpus", ",".join(devices)]
+
+
 def _numerics(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
     training = _training(contract)
     world_size = _integer(training.get("world_size"), "training.world_size", minimum=1)
     devices = _gpu_devices(world_size)
-    script = (
-        snapshot.resolve()
-        / "examples"
-        / "embodied"
-        / "giga_brain07"
-        / "run_giga_brain07_a2d_finetune.sh"
-    )
-    if not script.is_file():
-        raise CollectorError(f"candidate training launcher does not exist: {script}")
-
-    command = ["bash", str(script), "--gpus", ",".join(devices)]
+    command = _training_command(contract, snapshot, output, devices)
     env = _training_environment(contract, snapshot, output, devices)
     output_train = output / "train"
     output_train.mkdir(parents=True, exist_ok=True)

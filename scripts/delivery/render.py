@@ -21,7 +21,7 @@ def _cell(value: Any) -> str:
 
 
 def _code(value: Any) -> str:
-    return "`" + str(value).replace("`", "\\`") + "`"
+    return "`" + str(value).replace("\n", " ").replace("\r", " ").replace("`", "ˋ") + "`"
 
 
 def _bullets(values: list[str], empty: str = "未提供。") -> list[str]:
@@ -35,10 +35,6 @@ def _rule(comparison: dict[str, Any], *, per_step: bool = False) -> str:
     operator = "<=" if comparison["inclusive"] else "<"
     maximum = "max_rank " if per_step else ""
     return f"{maximum}abs(TARGET.{metric} - BASE.{metric}) {operator} {comparison['atol']}"
-
-
-def _status_line(name: str, status: dict[str, Any]) -> str:
-    return f"> **{name}：{_text(status['status'])}**"
 
 
 def report_json(payload: dict[str, Any]) -> bytes:
@@ -215,213 +211,213 @@ def loss_svg(payload: dict[str, Any]) -> str:
     )
 
 
-def report_markdown(payload: dict[str, Any]) -> str:
-    status = payload["status"]
-    evidence = payload["evidence"]
-    comparison = payload["comparison"]
-    patch = payload["patch"]
-    metadata = payload.get("metadata") or {}
-    lines = [
-        f"# {_text(payload['title'])}",
-        "",
-        _status_line("报告发布", {"status": status["publication"]}),
-        _status_line("交付状态", {"status": status["state"]}),
-        _status_line("历史验收", status["historical_acceptance"]),
-        _status_line("当前验收", status["current_acceptance"]),
-        "",
-        _text(payload["summary"]),
-        "",
-        "> 这是证据回放与交付打包结果。历史 PASS 只说明归档中的受保护回执链通过逐字校验，"
-        "不代表当前代码、当前 GPU 环境或当前候选已经重新验收。",
-        "",
-        "## 结论",
-        "",
-        f"- 历史验收依据：{_text(status['historical_acceptance']['basis'])}。",
-        f"- 当前验收状态：{_text(status['current_acceptance']['status'])}。"
-        f"{_text(status['current_acceptance']['basis'])}",
-        f"- 回执新鲜度：{_text(status['freshness']['status'])}，"
-        f"最早失效时间 {_code(status['freshness']['valid_until'])}。",
-        f"- 候选快照：{_text(status['candidate_snapshot']['status'])}。",
-        f"- 补丁到候选的绑定：{_text(status['patch_linkage']['status'])}。"
-        f"{_text(status['patch_linkage']['basis'])}",
-        "",
-        "## 身份与证据绑定",
-        "",
-        "| 项目 | 值 |",
-        "| --- | --- |",
-        f"| Task | {_cell(payload['task']['task_id'])} |",
-        f"| Run | {_cell(evidence['run_id'])} |",
-        f"| Candidate | {_cell(evidence['candidate_id'])} |",
-        f"| Contract SHA-256 | {_code(evidence['contract_digest'])} |",
-        f"| Freeze SHA-256 | {_code(evidence['freeze_digest'])} |",
-        f"| TARGET record SHA-256 | {_code(evidence['target_record_sha256'])} |",
-        f"| Judge run SHA-256 | {_code(evidence['judge_run_sha256'])} |",
-        f"| Candidate fingerprint | {_code(evidence['candidate_fingerprint'])} |",
-        f"| Delivery ID | {_code(payload['delivery_id'])} |",
-        "",
-        "## Judge 回执链",
-        "",
-        "| 检查 | Attempt | 状态 | Formal | Body SHA-256 | 文件 SHA-256 |",
-        "| --- | --- | --- | --- | --- | --- |",
+def _change_map(metadata):
+    rows = (metadata.get("migration") or {}).get("changes") or []
+    if not rows:
+        return ["未提供逐文件映射。参考版本和变更以迁移说明及补丁为准。"]
+    return [
+        "| 参考代码与版本 | 候选文件 | 本次变更 |", "| --- | --- | --- |",
+        *(f"| {_cell(r['source'])} | {_cell(r['target'])} | {_cell(r['change'])} |" for r in rows),
     ]
-    for check in ("functional", "data", "numerics", "integrity", "final_contract"):
-        receipt = evidence["receipts"][check]
-        lines.append(
-            f"| {check} | {_cell(receipt['attempt_id'])} | {_cell(receipt['status'])} | "
-            f"{str(receipt['formal_acceptance']).lower()} | {_code(receipt['body_sha256'])} | "
-            f"{_code(receipt['receipt_sha256'])} |"
-        )
-    lines.extend(
-        [
-            "",
-            "Final Contract 对前四项回执逐项引用 `path`、`body_sha256`、`attempt_id` 与 `status`。"
-            "回放重新计算了每个正文的规范 JSON 摘要和每个回执文件摘要。",
-            "",
-            "## 数值比较",
-            "",
-            f"- 指标：{_code(comparison['metric'])}。",
-            f"- 比较覆盖：{comparison['pairs']} 个 `(step, rank)`，BASE 重复 "
-            f"{comparison['base_repetitions']} 次，TARGET 重复 {comparison['target_repetitions']} 次。",
-            f"- 最坏差：{_code(comparison['max_absolute_difference_decimal'])}，"
-            f"分数表示 {_code(comparison['max_absolute_difference'])}。",
-            f"- 最坏位置：{_code(comparison['worst_step_rank'])}。",
-            f"- 逐值规则：{_code(_rule(comparison))}。",
-            f"- 逐 step 规则：{_code(_rule(comparison, per_step=True))}。"
-            f"重放结果：{_text('PASS' if comparison['passed'] else 'FAIL')}。",
-            "",
-            "| Step | Rank 覆盖 | 逐 step 最大差 | 最差 Rank | 通过 |",
-            "| ---: | --- | ---: | ---: | --- |",
-        ]
-    )
-    for row in payload["comparison_by_step"]:
-        lines.append(
-            f"| {row['step']} | {', '.join(map(str, row['ranks']))} | "
-            f"{_cell(row['max_absolute_difference'])} | {row['worst_rank']} | "
-            f"{'PASS' if row['passed'] else 'FAIL'} |"
-        )
-    lines.extend(
-        [
-            "",
-            "| Step | Rank | BASE min | BASE max | TARGET min | TARGET max | 最大差 | 通过 |",
-            "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
-        ]
-    )
-    for row in payload["comparison_rows"]:
-        lines.append(
-            f"| {row['step']} | {row['rank']} | {_cell(row['base_min'])} | "
-            f"{_cell(row['base_max'])} | {_cell(row['target_min'])} | "
-            f"{_cell(row['target_max'])} | {_cell(row['absolute_difference'])} | "
-            f"{'PASS' if row['passed'] else 'FAIL'} |"
-        )
-    lines.extend(
-        [
-            "",
-            "完整的逐值数据见 `report/loss-comparison.csv`，图形见 `report/loss-comparison.svg`。",
-            "",
-            "## 候选补丁检查",
-            "",
-            f"- 补丁 SHA-256：{_code(patch['sha256'])}。",
-            f"- 变更规模：{len(patch['files'])} 个文件，新增 {patch['insertions']} 行，删除 {patch['deletions']} 行。",
-            f"- 契约写路径：{', '.join(_code(item) for item in payload['task']['write_paths'])}。",
-            f"- 静态检查阻断项：{len(patch['blockers'])} 个。",
-            "",
-        ]
-    )
-    if patch["files"]:
-        lines.extend(["| 文件 | 新增 | 删除 |", "| --- | ---: | ---: |"])
-        for item in patch["files"]:
-            lines.append(f"| {_code(item['path'])} | {item['added']} | {item['removed']} |")
-        lines.append("")
-    if patch["absolute_paths"]:
-        lines.extend(
-            [
-                "新增行中的机器相关绝对路径示例：",
-                "",
-                *[f"- {_code(item)}" for item in patch["absolute_paths"][:12]],
-                "",
-            ]
-        )
-    if patch["secret_findings"]:
-        lines.extend(
-            [
-                "疑似凭据命中：",
-                "",
-                *[f"- {_text(item)}" for item in patch["secret_findings"][:12]],
-                "",
-            ]
-        )
-    lines.extend(["## 阻止 READY 的事项", ""])
-    if payload["blockers"]:
-        for index, blocker in enumerate(payload["blockers"], 1):
-            lines.append(f"{index}. {_code(blocker['code'])} — {_text(blocker['message'])}")
-    else:
-        lines.append("无。交付包满足归档证据重放、新鲜度和补丁静态检查要求。")
-    lines.extend(["", "## 警告与边界", ""])
-    if payload["warnings"]:
-        for warning in payload["warnings"]:
-            lines.append(f"- {_code(warning['code'])} — {_text(warning['message'])}")
-    else:
-        lines.append("无。")
-    lines.extend(["", "## 迁移说明", ""])
-    migration = metadata.get("migration") or {}
-    lines.append(f"- 状态：{_text(migration.get('status', 'not supplied'))}。")
-    lines.extend(_bullets(migration.get("notes") or []))
-    lines.extend(["", "## 历史", ""])
-    history = metadata.get("history") or []
-    if history:
-        lines.extend(["| 日期 | 事项 | 状态 | 说明 |", "| --- | --- | --- | --- |"])
-        for item in history:
-            lines.append(
-                f"| {_cell(item.get('date', ''))} | {_cell(item.get('title', ''))} | "
-                f"{_cell(item.get('status', ''))} | {_cell(item.get('details', ''))} |"
-            )
-    else:
-        lines.append("未提供额外历史说明。")
-    lines.extend(["", "## 限制", ""])
-    lines.extend(_bullets(metadata.get("limitations") or []))
-    lines.extend(["", "## 引用", ""])
-    references = metadata.get("references") or []
-    if references:
-        for item in references:
-            if "url" in item:
-                lines.append(f"- [{_text(item['label'])}]({item['url']})")
-            else:
-                suffix = f"，SHA-256 {_code(item['sha256'])}" if item.get("sha256") else ""
-                lines.append(f"- {_text(item['label'])}：{_code(item['path'])}{suffix}")
-    else:
-        lines.append("未提供外部引用。")
-    reproduction = payload["reproduction"]
-    lines.extend(["", "## 安全复现", "", _text(reproduction["note"]), ""])
-    lines.extend(["### 前置条件", "", *_bullets(reproduction.get("prerequisites") or []), ""])
-    lines.extend(["### 步骤", ""])
-    steps = reproduction.get("steps") or []
-    if steps:
-        for index, step in enumerate(steps, 1):
-            lines.append(f"{index}. {_text(step)}")
-    else:
-        lines.append("未提供。")
-    lines.extend(["", "### 命令", ""])
-    commands = reproduction.get("commands") or []
-    if commands:
-        lines.extend(f"- `{item.replace('`', '\\`')}`" for item in commands)
-    else:
-        lines.append("未提供额外命令。")
-    lines.extend(["", "### 警告", "", *_bullets(reproduction.get("warnings") or []), ""])
-    lines.extend(
-        [
-            "## 证据清单",
-            "",
-            "完整来源与产物摘要见 `evidence/manifest.json`。清单不能包含自身摘要，"
-            "因此校验时应同时核对清单内的 `artifact_set_sha256` 和外部记录的文件摘要。",
-            "",
-            f"- 绑定来源文件：{len(payload['sources'])} 个。",
-            f"- 已绑定声明的冻结文件：{evidence['frozen_declared_artifacts']} 个。",
-            f"- 归档中缺失的冻结文件：{len(evidence['frozen_missing_artifacts'])} 个。",
-            f"- TARGET 原始产物：{evidence['target_artifacts']} 个。",
+
+
+_PERF = {"samples_s": "吞吐量 (samples/s)", "p50_ms": "步耗时 p50 (ms)",
+         "p95_ms": "步耗时 p95 (ms)", "peak_gib": "峰值显存 (GiB)"}
+
+
+def _performance(payload, *, compact=False):
+    perf = payload.get("performance") or {}
+    if perf.get("status") != "REPORTED":
+        if payload.get("log_timing"):
+            return _log_performance(payload["log_timing"], compact=compact)
+        return ["- 未找到完整、可配对的性能记录，无法比较吞吐量、步耗时和峰值显存。"]
+    metrics, spec = perf["metrics"], perf["workload"]
+    if compact:
+        changes = "，".join(f"{label} {metrics[key]['delta_pct']:+.2f}%"
+                            for key, label in _PERF.items())
+        return [f"- 性能对比（外部记录，TARGET 相对 BASE）{changes}。"]
+    return [
+        f"外部记录，未计入 Judge 验收。{_text(spec['hardware'])} × {spec['world_size']}，"
+        f"{_text(spec['precision'])}，{_text(spec['parallelism'])}，全局 batch {spec['global_batch']}。"
+        f"每轮排除预热 {spec['warmup_steps']} 步，比较 {spec['measured_steps']} 步，"
+        f"取 {len(perf['windows']['base'])} 轮的中位数。逐轮数据见报告 JSON。",
+        "",
+        "| 指标 | 参考代码库 | LoongForge | 相对变化 |", "| --- | ---: | ---: | ---: |",
+        *(f"| {label} | {metrics[k]['base']:.3f} | {metrics[k]['target']:.3f} | "
+          f"{metrics[k]['delta_pct']:+.2f}% |" for k, label in _PERF.items()),
+    ]
+
+
+def _reference_material(inputs):
+    def revision(item, *, shorten=False):
+        name, version = item["name"], item["version"]
+        if not version or version == name:
+            return _code(name)
+        return _code(f"{name}@{version[:7] if shorten else version}")
+
+    rows = [("模型", _text(inputs["model"]))]
+    sources = inputs["sources"]
+    if sources:
+        versioned = [item for item in sources if len(item["version"]) in (40, 64)
+                     and all(c in "0123456789abcdef" for c in item["version"])]
+        rows.append(("参考代码", "、".join(revision(x, shorten=bool(versioned)) for x in versioned or sources)))
+        if versioned and len(versioned) < len(sources):
+            rows.append(("其他依赖", "、".join(_code(item["name"]) for item in sources
+                                               if item not in versioned)))
+    assets = inputs["assets"]
+    labels = {"checkpoint": "初始权重（CKPT）", "dataset": "训练数据", "tokenizer": "分词器",
+              "fast_tokenizer": "快速分词器", "norm_stats": "归一化统计", "config": "训练配置",
+              "approved_config": "批准的配置", "probe": "数据探针"}
+    for key in dict.fromkeys([*labels, *assets]):
+        if key in assets:
+            item = assets[key]
+            rows.append((labels.get(key, key), _code(item["name"])))
+    if inputs.get("landing_dir"):
+        rows.append(("LoongForge 适配目录", _code(inputs["landing_dir"])))
+    return ["| 输入 | 本次使用 |", "| --- | --- |",
+            *(f"| {_cell(label)} | {value.replace('|', '&#124;')} |" for label, value in rows)]
+
+
+def _adaptation_details(payload):
+    migration = (payload.get("metadata") or {}).get("migration") or {}
+    patch = payload["patch"]
+    rows = migration.get("changes") or []
+    lines = [
+        f"候选补丁改动 **{len(patch['files'])} 个文件**，新增 {patch['insertions']:,} 行，"
+        f"删除 {patch['deletions']:,} 行。[逐文件变更](../changes.md) · [完整补丁](../code/adaptation.patch)",
+        "",
+    ]
+    explained = set()
+    for row in rows:
+        paths = [row["target"], *row.get("related_files", [])]
+        explained.update(paths)
+        component = row.get("component") or paths[0].split("/")[-1]
+        lines += [
+            f"### {_text(component)}", "", _text(row["change"]), "",
+            f"- 参考实现　{_text(row['source'])}",
+            f"- LoongForge　{_code(paths[0])}" + (f" 等 {len(paths)} 个文件" if len(paths) > 1 else ""),
             "",
         ]
-    )
-    return "\n".join(lines).rstrip() + "\n"
+        if len(paths) > 1:
+            lines += ["<details><summary>其余相关文件</summary>", "",
+                      *(f"- {_code(path)}" for path in paths[1:]), "", "</details>", ""]
+    if not rows and migration.get("notes"):
+        lines += [*_bullets(migration["notes"]), ""]
+    missing = [row["path"] for row in patch["files"]
+               if row["path"] not in explained and row["path"] != "WORK_LOG.md"]
+    if missing:
+        lines += [f"以下 {len(missing)} 个文件缺少逐项适配说明。", "",
+                  *[f"- {_code(path)}" for path in missing[:6]], ""]
+        if len(missing) > 6:
+            lines += ["完整文件清单见[逐文件变更](../changes.md)。", ""]
+    return lines
+
+
+def _loss_section(payload):
+    comp = payload["comparison"]
+    samples = payload["comparison_rows"]
+    passed = sum(row["passed"] for row in samples)
+    rows = {(r["step"], r["rank"]): r for r in samples}
+    step, rank = comp["worst_step_rank"]
+    limit = "小于等于" if comp["inclusive"] else "严格小于"
+
+    def show(value):
+        return format(Decimal(value), ".8g")
+
+    selection = "每步展示绝对差最大的 rank。" if len(payload["comparison_by_step"]) <= 10 else "仅展示全程差异最大的位置。"
+    if max(comp["base_repetitions"], comp["target_repetitions"]) > 1:
+        selection += "多次运行时展示最小值至最大值。"
+    lines = [
+        f"### Loss 对比（{_text(comp['metric'])}）", "",
+        f"每个位置的绝对差要求{limit} {_text(comp['atol'])}。**{passed}/{len(samples)} 个位置通过**，"
+        f"最大绝对差为 **{show(comp['max_absolute_difference_decimal'])}**，出现在 step {step}、rank {rank}。",
+        "",
+        selection + "表中数值保留最多 8 位有效数字，判定使用原始精度。",
+        "",
+        "| Step | Rank | 参考代码库 | LoongForge | 绝对差 |",
+        "| ---: | ---: | ---: | ---: | ---: |",
+    ]
+
+    def span(row, side):
+        low, high = row[side + "_min"], row[side + "_max"]
+        return show(low) if low == high else f"{show(low)} 至 {show(high)}"
+
+    steps = payload["comparison_by_step"]
+    visible = steps if len(steps) <= 10 else [r for r in steps if r["step"] == step]
+    for info in visible:
+        row = rows[info["step"], info["worst_rank"]]
+        lines.append(f"| {row['step']} | {row['rank']} | {span(row, 'base')} | "
+                     f"{span(row, 'target')} | {show(row['absolute_difference'])} |")
+    lines += ["", "[全部位置的 Loss 数据](loss-comparison.csv) · [Loss 对比图](loss-comparison.svg)", ""]
+    return lines
+
+
+def _log_performance(timing, *, compact):
+    runs, batch = timing["runs"], timing["global_batch"]
+    steps = len(runs[0]["base"]["seconds"])
+    if compact:
+        return [f"- 性能日志覆盖 {len(runs)} 轮 × {steps} 步。详见适配报告，稳态性能和峰值显存未验证。"]
+    lines = [
+        f"每步处理 {batch} 条样本。用样本数除以单步耗时，得到全局吞吐量（样本/秒）。"
+        "保留首步，步号与 Loss 表一致。耗时变化以参考代码库为基准，负值表示 LoongForge 用时更短。",
+        "",
+        "| 轮次 | Step | 参考耗时 (s) | LoongForge 耗时 (s) | 耗时变化 | 参考吞吐 | LoongForge 吞吐 |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for n, pair in enumerate(runs, 1):
+        base, target = pair["base"]["seconds"], pair["target"]["seconds"]
+        for step, (a, b) in enumerate(zip(base, target, strict=True)):
+            if steps * len(runs) > 12 and (n != 1 or step not in (0, steps - 1)):
+                continue
+            lines.append(f"| {n} | {step} | {a:.4f} | {b:.4f} | {(b/a-1)*100:+.2f}% | "
+                         f"{batch/a:.3f} | {batch/b:.3f} |")
+    if steps * len(runs) > 12:
+        lines += ["", "仅展示第一轮首尾两步，逐轮记录见报告 JSON。"]
+    lines += [
+        "",
+        f"数据来自训练日志（第一轮为 {_code(runs[0]['base']['path'])} 和 "
+        f"{_code(runs[0]['target']['path'])}）。不使用含保存权重等开销的任务总时长。",
+        "",
+        "**仅作逐步观测。** 两侧的预热和计时范围尚未核实，无法据此判断稳态性能。逐卡峰值显存缺少可比数据。",
+    ]
+    return lines
+
+
+def report_markdown(payload: dict[str, Any]) -> str:
+    """Three reader-facing sections. Full audit records stay in the JSON and manifest."""
+    metadata = payload.get("metadata") or {}
+    status, comp = payload["status"], payload["comparison"]
+    training = payload["inputs"]["training"]
+    blocked = status["state"] == "BLOCKED"
+    lines = [
+        f"# {_text(payload['title'])}", "",
+        f"**归档训练数值对比{'通过' if comp['passed'] else '未通过'}。** "
+        + ("当前补丁尚未满足交付条件。" if blocked else "归档交付检查通过。")
+        + "本次回放未重新训练。", "",
+        "## 1. 参考资料", "",
+        *_reference_material(payload["inputs"]), "",
+    ]
+    if metadata.get("summary"):
+        lines += [_text(metadata["summary"]), ""]
+    lines += [
+        "## 2. 适配详情", "", *_adaptation_details(payload),
+        "## 3. 对比测试", "",
+        f"参考代码库运行 {comp['base_repetitions']} 次，LoongForge 运行 {comp['target_repetitions']} 次。"
+        f"每次 {payload['task']['steps']} 步，{training['world_size']} 个训练进程（rank），"
+        f"{_text(training['precision']).upper()}，每卡微批 {training['micro_batch_size']}，"
+        f"梯度累积 {training['gradient_accumulation_steps']}，随机种子 {training['seed']}。", "",
+    ]
+    tests = (metadata.get("verification") or {}).get("tests") or []
+    if tests:
+        lines += ["候选检查（随附记录）　" + "、".join(
+            f"{_text(t['name'])} {_text(t.get('status', '未标记'))}" for t in tests), ""]
+    lines += [*_loss_section(payload), "### 训练性能", "", *_performance(payload), ""]
+    if metadata.get("limitations"):
+        lines += ["### 结果适用范围", "", *_bullets(metadata["limitations"]), ""]
+    if blocked:
+        lines += ["交付阻塞的原因和处理项见[变更清单](../changes.md)。", ""]
+    lines += ["[审计与复现详情](adaptation-report.json) · [证据清单](../evidence/manifest.json)", ""]
+    return "\n".join(lines)
 
 
 def changes_markdown(payload: dict[str, Any]) -> str:
@@ -432,6 +428,10 @@ def changes_markdown(payload: dict[str, Any]) -> str:
         "",
         f"候选补丁 {_code(patch['sha256'])}，{len(patch['files'])} 个文件，"
         f"+{patch['insertions']} / -{patch['deletions']}。",
+        "",
+        "## 参考代码与本次变更",
+        "",
+        *_change_map(metadata),
         "",
         "## 候选文件",
         "",
@@ -483,6 +483,10 @@ def changes_markdown(payload: dict[str, Any]) -> str:
             f"结果 {_text('PASS' if payload['comparison']['passed'] else 'FAIL')}；"
             f"补丁静态检查 {len(patch['blockers'])} 个阻断项。",
             "",
+            "## 训练性能对比",
+            "",
+            *_performance(payload),
+            "",
             "## 数值规则",
             "",
             f"- 逐值：{_code(_rule(payload['comparison']))}。",
@@ -502,14 +506,21 @@ def pr_description(payload: dict[str, Any]) -> str:
     if len(summary) > 240:
         summary = summary[:237].rstrip() + "..."
     migration = metadata.get("migration") or {}
-    what_changed = [f"元数据迁移状态：{migration.get('status', 'not_supplied')}。"]
-    what_changed.extend((migration.get("notes") or [])[:2])
+    changes = migration.get("changes") or []
+    what_changed = [f"{r['source']} → {r['target']} • {r['change']}" for r in changes]
+    what_changed.extend(migration.get("notes") or [])
+    refs = [f"{r['label']} ({r.get('path') or r.get('url')})" for r in metadata.get("references") or []]
+    if changes:
+        refs = list(dict.fromkeys(r["source"] for r in changes))
+    reference = "、".join(refs) or "未单独提供源码引用"
+    if len(reference) > 360:
+        reference = reference[:357] + "..."
     files = [
         f"- `{item['path']}`（+{item['added']} / -{item['removed']}）"
-        for item in patch["files"][:6]
+        for item in patch["files"][:4]
     ]
-    if len(patch["files"]) > 6:
-        files.append(f"- 另有 {len(patch['files']) - 6} 个文件。")
+    if len(patch["files"]) > 4:
+        files.append(f"- 另有 {len(patch['files']) - 4} 个文件。")
     tradeoffs = [
         f"- `{row['code']}` — {' '.join(str(row['message']).split())}"
         for row in blockers[:4]
@@ -518,13 +529,20 @@ def pr_description(payload: dict[str, Any]) -> str:
         tradeoffs.append(f"- 另有 {len(blockers) - 4} 个阻止项。")
     if not tradeoffs:
         tradeoffs = ["- 没有阻止项。"]
-    tests = ((metadata.get("verification") or {}).get("tests") or [])[:4]
+    tests = (metadata.get("verification") or {}).get("tests") or []
+    test_list = "、".join(f"{item['name']} ({item.get('status', '未标记')})" for item in tests)
+    comp = payload["comparison"]
+    step, rank = comp["worst_step_rank"]
     verification = [
-        f"- 元数据记录：{item.get('name', 'unnamed')} — {item.get('status', '未标记')}"
-        for item in tests
+        f"- 候选测试（元数据）{_text(test_list[:320])}{'…' if len(test_list) > 320 else ''}。"
+        if tests else "- 元数据未提供候选测试记录。",
+        f"- 归档 {_text(comp['metric'])} 对比 {'PASS' if comp['passed'] else 'FAIL'}，"
+        f"{comp['pairs']} 个位置，最大绝对差 {comp['max_absolute_difference_decimal']}"
+        f"（step {step} / rank {rank}），规则 {_code(_rule(comp))}。",
+        *_performance(payload, compact=True),
+        "- [完整变更和测试](changes.md) · [逐项对比](report/loss-comparison.csv) · "
+        "[适配报告](report/adaptation-report.md)",
     ]
-    if not verification:
-        verification = ["- 元数据未提供候选测试记录。"]
     verification.append(
         f"- 归档回执 {status['historical_acceptance']['status']}；当前验收 "
         f"{status['current_acceptance']['status']}；补丁链接 {status['patch_linkage']['status']}。"
@@ -536,15 +554,15 @@ def pr_description(payload: dict[str, Any]) -> str:
         _text(summary),
         "",
         "## What changed",
-        *_bullets(what_changed),
+        f"- 参考代码及资料 — {_text(reference)}。",
+        *_bullets(what_changed[:4], "- 未提供迁移说明，变更范围见补丁。"),
+        *([f"- 另有 {len(what_changed) - 4} 项，详见 changes.md。"] if len(what_changed) > 4 else []),
         "",
         "## Scope",
         f"- 候选补丁 {len(patch['files'])} 个文件，+{patch['insertions']} / -{patch['deletions']}。",
         f"- SHA-256：`{patch['sha256']}`。",
-        "",
         "## Tradeoffs",
         *tradeoffs,
-        "",
         "## Blast Radius",
         *files,
         "",

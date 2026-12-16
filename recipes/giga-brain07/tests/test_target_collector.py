@@ -120,6 +120,48 @@ class TargetCollectorMappingTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
+    def test_split_layout_uses_native_engine_and_frozen_window(self):
+        registry = self.root / "loongforge/models/embodied/registry.py"
+        registry.parent.mkdir(parents=True)
+        registry.touch()
+        with self.assertRaisesRegex(collector.CollectorError, "entry"):
+            collector._training_command(self.contract, self.root, self.output, ["3"])
+        (self.root / "loongforge/train.py").touch()
+        cmd = collector._training_command(self.contract, self.root, self.output, ["3"])
+        self.assertEqual(_flag_value(cmd, "--nproc-per-node"), "1")
+        self.assertEqual(_flag_value(cmd, "--train-iters"), "3")
+        self.assertEqual(_flag_value(cmd, "--training-phase"), "sft")
+        self.assertNotIn("--trainer-type", cmd)
+        self.assertIn("data.enable_image_aug=false", cmd)
+        name = "loongforge.models.embodied.giga_brain07.modeling_giga_brain07"
+        module = ModuleType(name)
+        module.GigaBrain07Policy = type("GigaBrain07Policy", (), {})
+        adapter = type("GigaBrain07Registered", (), {"__module__": name})
+        trainer = type("FinetuneTrainer", (), {})()
+        trainer.training_args = SimpleNamespace(num_workers=0, seed=6666, per_device_batch_size=1)
+        trainer.model_cfg = type("GigaBrain07ModelConfig", (), {})()
+        trainer.data_cfg = GigaBrain07DataConfig()
+        trainer.ctx = None
+        modules = {
+            "torch": mock.Mock(), "MODEL_REGISTRY": {"giga_brain07": adapter},
+            "auto_import": mock.Mock(), "set_seed": mock.Mock(),
+            "DistributedContext": mock.Mock(),
+            "get_model_spec": mock.Mock(return_value=SimpleNamespace(engine="torch")),
+            "build_model_trainer": mock.Mock(return_value=trainer),
+            "build_dataloader": mock.Mock(return_value=SimpleNamespace(
+                dataset=type("LeRobotV3Dataset", (), {})())),
+        }
+        argv = sys.argv
+        with mock.patch.object(collector, "_bootstrap", return_value=modules), mock.patch.dict(
+            sys.modules, {name: module}
+        ):
+            collector._functional(self.contract, self.root, self.output)
+        self.assertIs(sys.argv, argv)
+        modules["build_model_trainer"].assert_called_once_with("torch")
+        result = json.loads((self.output / "functional.json").read_text())
+        self.assertEqual(result["registry"], "GigaBrain07Registered")
+        self.assertEqual(result["model"], "GigaBrain07Policy")
+
     def test_contract_and_native_arguments(self) -> None:
         collector._validate_contract(self.contract)
         args = collector._native_arguments(self.contract, self.output)
@@ -369,6 +411,19 @@ class TargetCollectorDataTest(unittest.TestCase):
             json.loads((output / "samples.json").read_text()),
             contract["training"]["sample_ids_by_rank"],
         )
+
+    def test_split_sampler_receives_dataset_and_accumulation(self):
+        self.context.split_layout = True
+        name = "loongforge.data.embodied.giga_brain07.samplers"
+        module = ModuleType(name)
+        def build(dataset, *, gradient_accumulation_steps, **kwargs):
+            self.assertIs(dataset, self.context.loader.dataset)
+            self.assertEqual(gradient_accumulation_steps, 1)
+            return GigaBrain07Sampler(len(dataset), drop_last=False, **kwargs)
+        module.GigaBrain07Sampler = build
+        with mock.patch.dict(sys.modules, {name: module}):
+            collector._data(_contract(self.root, world_size=2), self.root, self.root / "split")
+        self.assertEqual(GigaBrain07Sampler.ranks, [0, 1])
 
     def test_data_probe_detects_nonzero_rank_drift(self) -> None:
         GigaBrain07Sampler.wrong_rank_one = True

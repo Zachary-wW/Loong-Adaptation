@@ -731,11 +731,21 @@ cuda = SimpleNamespace(is_available=lambda: False)
         finally:
             config_path.write_text(original)
 
+    def test_owner_can_bind_additional_recipe_paths(self):
+        self.input_task.write_text(self.input_task.read_text() +
+                                   "extra_write_paths: [examples/giga_brain07]\n")
+        result = self.run_task_cli()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        task = yaml.safe_load(self.output.read_text())
+        self.assertEqual(task["write_paths"],
+                         [task["landing_dir"], "examples/giga_brain07", "WORK_LOG.md"])
+
     def test_owner_task_input_is_strict_and_preserved(self) -> None:
         valid = self.input_task.read_text()
         input_before = self.input_task.read_bytes()
         cases = (
             ("duplicate", valid + "scope: all\n", "duplicate owner key: scope"),
+            ("escape", valid + "extra_write_paths: [../example]\n", "normalized relative"),
             ("unknown", valid + "extra: rejected\n", "unknown: extra"),
         )
         try:

@@ -35,6 +35,25 @@ For a frozen training task:
    acceptance policy. Treat upstream commands as examples, not as Loong-Adaptation
    entry points. Use only diagnostics compatible with the frozen task.
 
+## Write the adaptation handoff
+
+Before the final candidate snapshot, record one entry per changed component.
+Use the reference repository, revision and symbol, the LoongForge file paths,
+and a short explanation of what was reused or changed and why. Cover each
+changed implementation file. If `WORK_LOG.md` is authorized, keep **one**
+up-to-date fenced JSON array there. Use this shape:
+
+```adaptation-changes
+[{"component":"Training loop","source":"native@REV/train.py","target":"src/trainer.py","related_files":["src/config.py"],"change":"Reuse the native gradient accumulation boundary so the scheduler advances once per optimizer update."}]
+```
+
+If that path is outside the write scope, return the array in the handoff for
+`migration.changes`. Do not edit a verified snapshot to add review notes.
+The delivery command supplies inputs, measured losses and timing from evidence.
+Write the human summary in the user's language under reference materials,
+adaptation details, and reference versus LoongForge tests. Distinguish observed
+step times from steady-state measurements and flag missing data.
+
 ## Golden rules
 
 1. **Keep BASE, its assets, and the freeze unchanged.** If the reference needs
@@ -66,13 +85,17 @@ Before any numerics work, land the model in the target framework's own
 abstractions, or you will fight the framework instead of the math:
 
 - **Enumerate the registries** the framework expects an entry in and register
-  there rather than bolting on a parallel path. In latest LoongForge
-  (`loongforge/embodied/`), the 5 real extension points are:
-  1. `model/<model>/modeling_<model>.py` (`@register_model("<model>")`, auto-imported by `model/registry.py`) and `model/<model>/model_configuration_<model>.py`.
-  2. `train/config_map.py` (`MODEL_SCHEMA` binding model key, YAML file, `ModelConfig`, and `DataConfig`).
-  3. `data/datasets/dataset_builder.py` (`_DATASET_STRATEGY_LOADERS` selected via `--dataset-strategy` for custom schemas; reuse `"default"` for stock LeRobot datasets).
-  4. `data/datasets/sampler_builder.py` (`@register_sampler_builder("<model>")` only when custom sampling order is required).
-  5. `train/trainers/trainer_builder.py` (`_TRAINER_CLASSES` — prefer reusing `FinetuneTrainer`, which already supports `--distributed-strategy {ddp, fsdp, deepspeed}`, `--deepspeed-config`, and `--loss-log-rank`).
+  there. Identify the checkout layout from its launcher and imports first.
+  - For split LoongForge trees, follow `loongforge/train.py` through
+    `models/catalog.py`, `training/torch_args.py` and `training/trainer_builder.py`.
+    Inspect `models/embodied/registry.py`, `data/embodied/` (dataset, transforms,
+    sampler), `training/embodied/sft.py`, `configs/models/<model>/` and
+    `examples/<model>/`. Check the registered adapter separately from the policy.
+  - For historical `loongforge/embodied/` trees, follow `train/config_map.py`,
+    `model/registry.py`, `data/datasets/{dataset_builder,sampler_builder}.py`
+    and `train/trainers/trainer_builder.py`. Reuse the native trainer when possible.
+  - List required paths outside the approved write scope before freezing the task.
+    Record source revisions, changed paths and behavior for the delivery report.
   For registration diagnostics, exercise the candidate's actual framework
   builders and Trainer construction. Ask the trusted runtime to run Functional
   and Data checks on the snapshot. A successful local build is not a receipt.
