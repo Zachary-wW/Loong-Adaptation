@@ -10,7 +10,7 @@ from task.schema import digest, require
 from .engine import EMPTY
 
 
-def harvest(directory, load):
+def harvest(directory, load, *, pairs=None):
     root = directory.resolve(strict=True)
     binding = load(root / "binding.json")
     state = load(root / "attempts.json")
@@ -66,5 +66,7 @@ def harvest(directory, load):
             continue
         expected = "repair-precision" if sample["signals"] == ["loss_drift"] else "repair-adaptation"
         require(route == expected and sample["id"] not in events, "conflicting repair references")
+        if pairs is not None:
+            pairs[sample["id"]] = (next(iter(identities))[0], candidate)
         events[sample["id"]] = sample
     return list(events.values()), finals[0]["body_sha256"]

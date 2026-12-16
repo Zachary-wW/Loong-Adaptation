@@ -114,6 +114,8 @@ cat runs/rsi-demo/report.md
 
 这里比较的是首项排查建议与复核标注的一致性。真实 Agent 的修复率和 GPU 训练结果需要单独验证。[如何采集案例、继续迭代与绑定建议](scripts/rsi/README.md)
 
+可从[回修快照归纳经验](scripts/rsi/README.md#8-从修复差异归纳经验)，经独立案例回归后[生成 Skill 候选补丁](scripts/rsi/README.md#9-生成训练-skill-候选补丁)。默认离线执行，现有 Skill 保持不变。
+
 ## 路线图
 
 - [x] **v0.1 · 训练适配**。冻结参考任务、两阶段适配、独立验收、三章报告和日志耗时对比。

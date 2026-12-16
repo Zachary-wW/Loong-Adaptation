@@ -142,3 +142,36 @@ python3 -m scripts.rsi.probe --policy runs/rsi/01/selected.json \
 **会消耗模型额度**。命令分别在两个临时目录中调用本机 Codex CLI，一次只提供合成题面，一次追加 builder 排查建议。CLI 使用只读沙箱和临时会话，沿用本机提供方、上下文和钩子设置。可用 `--model` 指定模型。常规测试仅模拟这两次调用。
 
 `probe.json` 记录两侧配置、题面摘要、Data 检查、墙钟耗时，以及 CLI 能解析出的模型和 token 数。缺失用量表示未知。该题只检查构建器和采样配置，样本序列由脚本模拟。单题对照不能证明真实修复率提升，CLI 调用耗时也不能用于判断 GPU 训练性能。
+
+## 8. 从修复差异归纳经验
+
+当受管运行保留了失败候选和最终候选的完整快照时，可以进一步分析两者之间的变化。仅有回执时仍使用 `harvest`。
+
+```sh
+python3 -m scripts.rsi distill "$MANAGED_RUN_DIR" --output runs/rsi/drafts
+cat runs/rsi/drafts/drafts.json
+```
+
+工具先按第 5 节复核回执，再检查两个快照的树摘要。它比较 Python、Shell、JSON、YAML 和 TOML 文件。JSON 对象比较顶层键，其他文本按变动行提取组件关键词。大于 1 MB 的文件跳过，统计只涉及上述扩展名。此方法可能漏掉行顺序、重复行或嵌套配置的变化。失败到最终通过之间可能包含多个修复，无法据此认定因果。
+
+- 默认只在单一失败信号与单一变动组件相符时生成初步建议，其余保留空值。草稿包含事件、候选 ID、变动统计和待复核动作。
+- 可选的 `--model MODEL --allow-model-call` 会调用一次本机 Codex CLI，按固定动作表归纳整批案例。题面仅包含预定义动作、诊断信号、组件名与计数，最大 8 KiB。CLI 自身的上下文、外部提供方和用量仍由本机配置决定。模型返回的自由文本、未知动作或缺乏对应组件的建议会被拒绝。常规测试不消耗模型额度。
+- 复核每条建议后，可将命令输出的 `digest` 作为 `REVIEWED_DIGEST`，一次性导入非空建议。若只有部分建议合适，改用第 2 节 `review` 对 `events/` 下的文件逐条标注。
+
+```sh
+python3 -m scripts.rsi approve runs/rsi/drafts --digest "$REVIEWED_DIGEST" \
+  --output runs/rsi/approved
+```
+
+批量导入仅生成训练样本。用第 2 节的 `review --split holdout` 在同一目录加入独立任务的人工标注，再执行 `run`。多个任务的训练样本可按事件文件名汇总到同一目录。不要将拟合建议作为留出答案。
+
+## 9. 生成训练 Skill 候选补丁
+
+```sh
+python3 -m scripts.rsi skill runs/rsi/01 --output runs/rsi/skill-candidate
+git apply --check runs/rsi/skill-candidate/skills.patch
+```
+
+命令会重算实验并要求结果为 `KEEP`。选中的规则按阶段转换为诊断建议，分别放入 `skills/model-adaptation/SKILL.md` 和 `skills/precision-alignment/SKILL.md` 的候选副本。上一版已生成的段落必须与本次基线一致。工具在临时目录应用补丁并核对内容摘要，只输出 `skills.patch` 与 `manifest.json`，不会修改当前 Skill、发现链接、验收规则或运行配置。
+
+第 1 节演示的补丁只用于检查生成流程。清单中的命中率来自规则回放。评估 Skill 文字对实际 Agent 的影响时，应固定工作流提示策略、任务和预算，分别在原版与应用候选补丁的独立 checkout 中测试，观察首次成功率、修复次数和模型消耗，再决定是否合并。

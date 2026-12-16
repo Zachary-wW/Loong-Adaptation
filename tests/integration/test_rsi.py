@@ -172,3 +172,81 @@ class CliTests(unittest.TestCase):
         self.assertEqual([r["data_check"] for r in result["results"]], ["FAIL", "PASS"])
         self.assertEqual(result["results"][0]["tokens"], 1203)
         self.assertIsNone(usage("")["tokens"])
+
+    def test_skill_patch_is_review_only_and_requires_improvement(self):
+        from scripts.rsi.skill import ROOT
+        first = self.root / "first"
+        out = self.root / "patch"
+        self.cli("demo", "--output", first)
+        summary = self.cli("skill", first, "--output", out)
+        self.assertEqual(len(summary["files"]), 2)
+        self.assertTrue(summary["review_required"])
+        self.assertFalse(summary["formal_acceptance"])
+        for path, hashes in summary["files"].items():
+            import hashlib
+            self.assertEqual(hashlib.sha256((ROOT / path).read_bytes()).hexdigest(), hashes["before"])
+        self.assertIn(b"loss_drift", (out / "skills.patch").read_bytes())
+        second = self.root / "second"
+        self.cli("demo", "--baseline", first / "selected.json", "--output", second)
+        self.cli("skill", second, "--output", self.root / "reject", code=2)
+        (first / "report.md").write_text("tampered")
+        self.cli("skill", first, "--output", self.root / "changed", code=2)
+        self.assertFalse((self.root / "changed").exists())
+
+    def test_repair_diff_checks_snapshot_identity_and_abstains_on_ambiguity(self):
+        from judge.bindings import snapshot_digest
+        from scripts.rsi.distill import changes, infer
+        keys = []
+        for n in (0, 1):
+            folder = self.root / "snapshots" / str(n)
+            folder.mkdir(parents=True)
+            (folder / "private.json").write_text(json.dumps({"sampler": "secret", "builder": n}))
+            key = "c-" + snapshot_digest(folder)
+            folder.rename(folder.parent / key)
+            keys.append(key)
+        summary = changes(self.root.resolve(), *keys)
+        self.assertEqual(summary["components"], ["builder"])
+        self.assertNotIn("secret", str(summary))
+        self.assertEqual(infer(dict(summary, signals=["builder"])), "builder")
+        self.assertIsNone(infer(dict(summary, signals=["builder", "sampler"])))
+        self.assertIsNone(infer(dict(summary, signals=["builder"], skipped_files=1)))
+        (self.root / "snapshots" / keys[-1] / "private.json").write_text("{}")
+        with self.assertRaisesRegex(TaskError, "snapshot identity"):
+            changes(self.root.resolve(), *keys)
+
+    def test_optional_model_is_bounded_and_free_text_is_rejected(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from scripts.rsi.distill import model_actions
+        seen = []
+        def run(argv, **options):
+            seen.append(options["input"])
+            path = Path(argv[argv.index("--output-last-message") + 1])
+            path.write_bytes(canonical(["builder" if len(seen) == 1 else "free text"]))
+            return SimpleNamespace(stderr=b"tokens used\n100\n")
+
+        with patch("scripts.rsi.distill.subprocess.run", side_effect=run):
+            result, usage = model_actions([{"signals": ["builder"], "components": ["builder"]}], "stub")
+            self.assertEqual(result, ["builder"])
+            self.assertEqual(usage["tokens"], 100)
+            with self.assertRaises(TaskError):
+                model_actions([{"signals": ["builder"]}] * 1000, "stub")
+            with self.assertRaisesRegex(TaskError, "unsupported model action"):
+                model_actions([{"signals": ["builder"], "components": ["builder"]}], "stub")
+        self.assertEqual(len(seen), 2)
+        self.cli("distill", self.root, "--model", "stub", "--output", self.root.parent / "not-run", code=2)
+
+    def test_approval_is_bound_to_reviewed_drafts_and_never_creates_holdout(self):
+        pending = self.root / "pending"
+        pending.mkdir()
+        cases = self.root / "cases"
+        drafts = {"drafts": [{"event": r["event"], "action": r["action"]} for r in examples()[:2]]}
+        drafts["drafts"][1]["action"] = None
+        (pending / "drafts.json").write_bytes(canonical(drafts))
+        args = ["approve", pending, "--output", cases, "--digest"]
+        self.cli(*args, "wrong", code=2)
+        self.assertFalse(cases.exists())
+        result = self.cli(*args, digest(drafts))
+        self.assertEqual((result["train"], result["unresolved"]), (1, 1))
+        row, = cases.glob("*.json")
+        self.assertEqual(json.loads(row.read_bytes())["split"], "train")

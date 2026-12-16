@@ -3,15 +3,19 @@
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 from goal.workflow.guidance import HINTS
+from goal.workflow.io import Blocked
 from task import TaskError
 from task.runner import decode_json
 from task.schema import canonical, digest, require
 
 from .demo import examples
+from .distill import distill
+from .skill import build
 from .harvest import harvest
 from .engine import EMPTY, SPLITS, evaluate, validate_case
 
@@ -73,6 +77,36 @@ def verify(directory):
 
 
 def execute(args):
+    if args.cmd == "skill":
+        return build(args.directory, args.output, verify, load)
+    if args.cmd == "distill":
+        require(bool(args.model) == args.allow_model_call, "model use requires --model and --allow-model-call")
+        require(not args.output.resolve().is_relative_to(args.directory.resolve()), "keep output outside the run")
+        require(not args.output.exists(), "output already exists")
+        report = distill(args.directory, load, args.model)
+        args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
+        (args.output / "drafts.json").write_bytes(canonical(report))
+        events = args.output / "events"
+        events.mkdir()
+        for draft in report["drafts"]:
+            sample = draft["event"]
+            (events / (sample["id"] + ".json")).write_bytes(canonical(sample))
+        return {"pending_review": len(report["drafts"]), "digest": digest(report), "model_usage": report["model_usage"],
+                "formal_acceptance": False}
+    if args.cmd == "approve":
+        # Approval is tied to the exact file the reviewer inspected.
+        drafts = load(args.directory / "drafts.json")
+        require(digest(drafts) == args.digest, "drafts changed since review")
+        rows = []
+        for draft in drafts["drafts"]:
+            if draft["action"] is None:
+                continue
+            rows.append(validate_case({"event": draft["event"], "action": draft["action"], "split": "train"}))
+        require(rows and len({r["event"]["id"] for r in rows}) == len(rows), "empty or duplicate drafts")
+        args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
+        for row in rows:
+            (args.output / (row["event"]["id"] + ".json")).write_bytes(canonical(row))
+        return {"train": len(rows), "unresolved": len(drafts["drafts"]) - len(rows), "formal_acceptance": False}
     if args.cmd == "harvest":
         events, final = harvest(args.directory, load)
         require(not args.output.resolve().is_relative_to(args.directory.resolve()), "keep output outside the run")
@@ -134,10 +168,15 @@ def main(argv=None):
         p.add_argument("--baseline", type=Path)
         p.add_argument("--candidate", type=Path, help="compare a fixed proposal instead of fitting")
         p.add_argument("--rounds", type=int, default=8)
-    for name in ("harvest", "bind"):
+    for name in ("harvest", "bind", "skill", "distill", "approve"):
         p = commands.add_parser(name)
         p.add_argument("directory", type=Path)
         p.add_argument("--output", type=Path, required=True)
+        if name == "approve":
+            p.add_argument("--digest", required=True)
+        if name == "distill":
+            p.add_argument("--model")
+            p.add_argument("--allow-model-call", action="store_true")
         if name == "bind":
             p.add_argument("--config", type=Path, required=True)
             p.add_argument("--local-only", action="store_true")
@@ -150,7 +189,7 @@ def main(argv=None):
     try:
         print(json.dumps(execute(cli.parse_args(argv)), ensure_ascii=False))
         return 0
-    except (TaskError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (TaskError, Blocked, subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(f"RSI: {exc}", file=sys.stderr)
         return 2
 

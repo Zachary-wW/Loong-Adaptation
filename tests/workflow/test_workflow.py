@@ -400,6 +400,12 @@ class WorkflowTests(WorkflowFixture):
 
         pending, final_hash = harvest(directory, load_json)
         self.assertEqual(pending, [observation])
+        from scripts.rsi.distill import distill
+        draft, = distill(directory, load_json)["drafts"]
+        self.assertEqual(draft["event"], observation)
+        self.assertEqual(draft["action"], "builder")
+        self.assertEqual(draft["changes"]["components"], ["builder"])
+        self.assertTrue(draft["needs_review"])
         self.assertEqual(final_hash, json.loads(self.read_receipt(directory, FINAL, final_id).read_text())["body_sha256"])
 
         def corrupt(path):
