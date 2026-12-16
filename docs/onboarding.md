@@ -21,7 +21,7 @@
 
 ## 1. 写基础输入
 
-基础输入只放可以从环境核实的事实。下面的字段名与 `goal inspect` 的输入保持一致。
+基础输入只放可以从环境核实的事实。下面的字段名与 `goal inspect` 的输入保持一致。示例采用旧版 LoongForge 目录。拆分布局请按实际模块调整 `landing_dir` 和 `write_paths`，可参考[手动快速开始](quickstart.md#手动快速开始)。
 
 ```yaml
 model: my-model

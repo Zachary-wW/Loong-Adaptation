@@ -15,7 +15,7 @@
 python3 -m pip install -r requirements.txt
 ```
 
-可选的 Clawo 包路径：
+可选的 Clawo 包路径见 [Workflow 安装与校验说明](../goal/workflow/README.md#reproduce-the-cpu-checks)。该示例使用已填充的 npm 缓存。首次联网安装可移除两处 `--offline`，保留归档摘要校验。安装完成后导出实际路径。
 
 ```sh
 export WORKFLOW_CLAWO_PACKAGE=/path/to/node_modules/@enderfga/claw-orchestrator

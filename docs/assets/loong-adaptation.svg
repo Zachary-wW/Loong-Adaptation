@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 304" width="1200" height="304" role="img" aria-labelledby="title desc">
+  <title id="title">Loong-Adaptation</title>
+  <desc id="desc">A robotic arm aligns two training traces. Embodied model training on LoongForge.</desc>
+  <defs>
+    <linearGradient id="night" x2="1" y2=".2">
+      <stop stop-color="#08142a"/><stop offset=".55" stop-color="#0d2441"/><stop offset="1" stop-color="#103b4b"/>
+    </linearGradient>
+    <linearGradient id="metal" x2="0" y2="1">
+      <stop stop-color="#efffff"/><stop offset=".55" stop-color="#bfe5ed"/><stop offset="1" stop-color="#689ab3"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#8fdbed" opacity=".13"/>
+      <circle r="1.6" fill="#91edf1" opacity=".32"/>
+    </pattern>
+    <g id="joint">
+      <circle r="33" fill="#0b213a" stroke="#cdeff9" stroke-width="4"/>
+      <circle r="24" fill="#1a4964" stroke="#49788f" stroke-width="2"/>
+      <circle r="18" fill="#0a283d" stroke="#57ebd1" stroke-width="3"/>
+      <circle r="7" fill="#b8e9f1"/>
+      <path d="M-19 -19L-16 -16M19 -19L16 -16M19 19L16 16M-19 19L-16 16" stroke="#b8e9f1" stroke-width="3"/>
+    </g>
+    <g id="link">
+      <path d="M0 -24Q60 -16 121 -22L151 -25V25L118 21Q64 15 0 24Z" fill="url(#metal)" stroke="#0a2036" stroke-width="4"/>
+      <path d="M30 9L105 6L125 0L107 -6L30 -10Z" fill="#25526c"/>
+      <path d="M48 0H97" stroke="#58f2d4" stroke-width="4" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect width="1200" height="304" rx="20" fill="url(#night)"/>
+  <rect x="632" width="568" height="304" rx="20" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <path d="M55 69L68 56L81 69L68 82Z" fill="#53e8ce"/>
+    <path d="M74 56L87 69L74 82" fill="none" stroke="#53e8ce" stroke-width="3"/>
+    <text x="107" y="75" fill="#76f2dc" font-size="17" font-weight="bold" letter-spacing="3">EMBODIED AI  /  TRAINING</text>
+    <text x="51" y="161" font-size="75" letter-spacing="-3" font-weight="bold" fill="#f4faff">Loong-Adaptation</text>
+    <text x="56" y="209" font-size="26" fill="#c0d5e9">Bring native models to LoongForge</text>
+    <g font-family="monospace" font-size="16" letter-spacing="1.5" fill="#8db7d2">
+      <text x="57" y="264">FREEZE</text><text x="202" y="264">ADAPT</text><text x="341" y="264">VERIFY</text>
+      <path d="M143 258H179L172 252M179 258L172 264M280 258H316L309 252M316 258L309 264" stroke="#58dfcb" stroke-width="2" fill="none"/>
+    </g>
+  </g>
+  <g fill="none">
+    <circle cx="940" cy="176" r="143" stroke="#74d2d8" stroke-dasharray="4 9" opacity=".6"/>
+    <path d="M677 264H1150M758 230A195 195 0 0 1 1100 68" stroke="#65c4d8" opacity=".45"/>
+    <path d="M668 147L694 184L715 172L735 215L753 206L770 225L794 217L810 233L836 229L849 238H895" stroke="#ffbf76" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M668 164L694 197L715 181L735 224L753 211L770 231L794 221L810 237L836 231L849 238H895" stroke="#4be9cc" stroke-width="3" stroke-linejoin="round"/>
+    <circle cx="895" cy="238" r="7" stroke="#87ffe4" stroke-width="3" fill="#0a2336"/>
+  </g>
+  <path d="M944 260V246L962 234L975 203H1025L1038 234L1056 246V260Z" fill="url(#metal)" stroke="#0a2036" stroke-width="4"/>
+  <path d="M938 259H1062M964 241H1036" stroke="#143955" stroke-width="8"/>
+  <path d="M953 259H1047" stroke="#55e1d0" stroke-width="3"/>
+  <use href="#link" transform="translate(1000 207) rotate(-64) scale(1.02 1)"/>
+  <use href="#link" transform="translate(1067 69) rotate(162) scale(1.18 .9)"/>
+  <g transform="translate(895 124)">
+    <path d="M-17 5V47L-9 56H9L17 47V5" fill="url(#metal)" stroke="#0a2036" stroke-width="4"/>
+    <path d="M-13 38H13" stroke="#1e425d" stroke-width="7"/>
+    <path d="M-8 53L-24 68V83L-13 93M8 53L24 68V83L13 93" fill="none" stroke="#b0d6e2" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M-16 96L-9 89M16 96L9 89" stroke="#ffbf76" stroke-width="6"/>
+    <use href="#joint" transform="scale(.73)"/>
+  </g>
+  <use href="#joint" x="1067" y="69"/>
+  <use href="#joint" x="1000" y="207"/>
+</svg>

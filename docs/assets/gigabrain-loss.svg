@@ -1,0 +1,170 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="330" viewBox="0 0 1120 330" role="img" aria-labelledby="title desc">
+  <title id="title">GigaBrain 0.7 · Historical absolute loss difference, 2026-12-13</title>
+  <desc id="desc">All 24 differences below 0.01. Maximum 0.00373954 at step 2, rank 2. Bars are scaled to the acceptance threshold.</desc>
+  <rect width="1120" height="330" rx="18" fill="#0c2137"/>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="32" y="46" fill="#f1f7ff" font-size="24" font-weight="bold">GigaBrain 0.7   /   |Δ total_loss|</text>
+    <text x="1084" y="46" fill="#8ee9de" font-size="20" text-anchor="end">8 GPUs   ·   3 steps   ·   2026-12-13</text>
+    <g text-anchor="middle" font-size="18" fill="#abc6df">
+      <text x="177" y="91">Rank 0</text>
+      <text x="299" y="91">Rank 1</text>
+      <text x="421" y="91">Rank 2</text>
+      <text x="543" y="91">Rank 3</text>
+      <text x="665" y="91">Rank 4</text>
+      <text x="787" y="91">Rank 5</text>
+      <text x="909" y="91">Rank 6</text>
+      <text x="1031" y="91">Rank 7</text>
+      <text x="63" y="134">Step 0</text>
+      <text x="63" y="196">Step 1</text>
+      <text x="63" y="258">Step 2</text>
+    </g>
+    <g font-size="18" font-family="monospace" text-anchor="middle">
+      <g transform="translate(124 103)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.001837</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h16.169" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(246 103)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000403</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h3.544" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(368 103)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000193</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h1.700" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(490 103)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000280</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h2.462" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(612 103)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000266</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h2.340" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(734 103)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000459</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h4.036" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(856 103)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000324</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h2.849" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(978 103)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000323</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h2.840" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(124 165)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000079</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h0.699" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(246 165)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000447</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h3.931" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(368 165)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000005</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h0.042" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(490 165)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000406</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h3.570" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(612 165)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000389</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h3.425" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(734 165)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000055</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h0.483" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(856 165)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000008</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h0.071" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(978 165)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000118</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h1.037" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(124 227)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000413</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h3.632" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(246 227)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.002206</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h19.416" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(368 227)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#ffc078">0.003740</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h32.908" stroke="#ffc078" stroke-width="5"/>
+      </g>
+      <g transform="translate(490 227)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.002741</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h24.120" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(612 227)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000108</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h0.951" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(734 227)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000918</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h8.080" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(856 227)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000075</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h0.662" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+      <g transform="translate(978 227)">
+        <rect width="106" height="54" rx="7" fill="#19374f"/>
+        <text x="53" y="27" fill="#5ce7d2">0.000279</text>
+        <path d="M9 41h88" stroke="#385870" stroke-width="5"/>
+        <path d="M9 41h2.455" stroke="#5ce7d2" stroke-width="5"/>
+      </g>
+    </g>
+    <text x="32" y="312" fill="#abc6df" font-size="18">Bar scale   0 – 0.01     /     24 of 24 below threshold</text>
+    <text x="1084" y="312" fill="#ffc078" font-size="18" text-anchor="end">Max   0.00373954   ·   Step 2, Rank 2</text>
+  </g>
+</svg>

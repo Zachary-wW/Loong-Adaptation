@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="440" viewBox="0 0 1120 440" role="img" aria-labelledby="name desc">
+  <title id="name">Loong-Adaptation 训练流程</title>
+  <desc id="desc">冻结原生 BASE，Clawo 编排模型适配与精度对齐。独立 Judge 对当前候选验收，失败时按原因回修，交付工具汇总补丁、回执与对比数据。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#36607c"/></marker>
+    <marker id="back" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#b65a17"/></marker>
+  </defs>
+  <rect width="1120" height="440" rx="20" fill="#f1f6fa"/>
+  <g fill="#fff" stroke-width="2" stroke="#c3d6e5">
+    <rect x="28" y="116" width="210" height="205" rx="14"/>
+    <rect x="284" y="116" width="260" height="205" rx="14" stroke="#48b7aa"/>
+    <rect x="590" y="116" width="253" height="205" rx="14" stroke="#699ed6"/>
+    <rect x="889" y="116" width="203" height="205" rx="14"/>
+  </g>
+  <g fill="none" stroke="#36607c" stroke-width="2.6" marker-end="url(#arrow)">
+    <path d="M238 218H278"/><path d="M544 218H584"/><path d="M843 218H883"/>
+    <path d="M133 116V54H717V110"/>
+    <path d="M717 321V387H414V327" stroke="#b65a17" stroke-dasharray="8 4" marker-end="url(#back)"/>
+  </g>
+  <rect x="265" y="30" width="320" height="48" rx="24" fill="#dce9f3"/>
+  <rect x="435" y="364" width="260" height="46" rx="23" fill="#ffebd8"/>
+  <g font-family="Arial, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" text-anchor="middle">
+    <g font-size="20" font-weight="bold" fill="#244463">
+      <text x="425" y="61">BASE · 样本计划与比较规则</text>
+      <text x="565" y="394" fill="#97470c">失败回修 · 返回对应阶段</text>
+    </g>
+    <g font-family="monospace" font-size="17" letter-spacing="1.5" font-weight="bold" fill="#466581">
+      <text x="133" y="153">01 / TASK</text>
+      <text x="414" y="153" fill="#08786f">02 / CLAWO</text>
+      <text x="717" y="153" fill="#255da0">03 / JUDGE</text>
+      <text x="990" y="153">04 / DELIVERY</text>
+    </g>
+    <g font-size="25" font-weight="bold" fill="#102e46">
+      <text x="133" y="197">冻结参考任务</text>
+      <text x="414" y="197">生成候选代码</text>
+      <text x="717" y="197">独立验收</text>
+      <text x="990" y="197">导出与回放</text>
+    </g>
+    <g font-size="20" fill="#36566e">
+      <text x="133" y="242">代码、权重、数据</text><text x="133" y="279">原生训练记录</text>
+      <text x="414" y="242">模型适配 → 精度对齐</text><text x="414" y="279">LoongForge 快照</text>
+      <text x="717" y="242">功能、数据、数值</text><text x="717" y="279">完整性与最终回执</text>
+      <text x="990" y="242">报告与补丁</text><text x="990" y="279">逐值对比和证据</text>
+    </g>
+  </g>
+</svg>
