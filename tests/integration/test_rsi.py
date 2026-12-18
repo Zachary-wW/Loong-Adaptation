@@ -12,13 +12,27 @@ from goal.workflow.guidance import event, signals, suggest, validate_policy
 from judge.receipts import Receipt
 from judge.model import Status, Verdict
 from scripts.rsi.__main__ import main
-from scripts.rsi.demo import examples
+from scripts.rsi.demo import examples, placement_examples
 from scripts.rsi.engine import EMPTY, evaluate
 from task import TaskError
 from task.schema import canonical, digest
 
 
 class PolicyTests(unittest.TestCase):
+    def test_placement_replay_and_action_isolation(self):
+        cases = placement_examples()
+        report, _, policy = evaluate(cases, EMPTY, 8)
+        self.assertEqual(report["decision"], "KEEP")
+        self.assertEqual(report["summary"]["holdout"]["candidate_correct"], 6)
+        self.assertEqual(policy["rules"]["misplaced_model"], "place_model")
+        for signal, action in (("builder", "place_model"), ("config_file", "builder"),
+                               ("shared_logic", "place_data"), ("loss_drift", "place_model")):
+            with self.assertRaisesRegex(TaskError, "diagnostic rule"):
+                validate_policy({"version": "1", "rules": {signal: action}})
+        cases[0]["event"]["signals"].insert(0, "builder")
+        with self.assertRaisesRegex(TaskError, "diagnostic signals"):
+            evaluate(cases, EMPTY, 8)
+
     def test_replay_learns_from_train_and_stops_at_plateau(self):
         cases = examples()
         report, proposed, selected = evaluate(cases, EMPTY, 8)

@@ -8,6 +8,10 @@ freeze, Runtime binding, and independent Judge receipts remain separate steps.
 
 - Read the current Task contract, the selected evidence-kind rules, and the
   authorized `landing_dir` and `write_paths`.
+- Check each planned edit against `placement.paths` when present. Keep registry
+  changes limited to registration and use sibling packages only as examples.
+  From the project root, run `python3 -m scripts.check_placement --frozen "$frozen"`
+  before submitting the draft when the freeze is available.
 - Treat BASE sources, assets, environments, manifests, frozen records, Judge
   receipts, and credentials as read-only.
 - Confirm the contract and GPU budget with the owner before any real GPU

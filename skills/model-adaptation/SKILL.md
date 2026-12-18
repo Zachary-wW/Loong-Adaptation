@@ -19,6 +19,20 @@ diff with the commands and observations that support it. Report untested
 training or precision separately. This path does not authorize GPU use or
 produce a formal receipt.
 
+When preparing a new training task, follow the recipe's preparation guide.
+Resolve the reference launcher, its overrides, the native config and trainer
+defaults before proposing a regression window. Record their source identities,
+the effective settings, and each planned change. Keep the original schedule
+when shortening the window. Separate deterministic loss checks from timing
+comparisons with native loader settings. Report missing or unsupported
+settings explicitly.
+
+Use operator-supplied resource scope or allocation. For idle-device discovery,
+use `python3 -m task.resources` from the project root. Never infer a preferred
+worker, device index or minimum free memory from a reference launcher's
+machine settings. An idle observation alone establishes neither memory fit
+nor an allocation. Keep physical selectors separate from logical ranks.
+
 For a frozen training task:
 
 1. Read the `GOAL.md` and frozen `task.yaml` identified by the trusted handoff.
@@ -34,6 +48,30 @@ For a frozen training task:
 3. Use the [rules](#the-three-rules) to choose diagnostics, not to set the
    acceptance policy. Treat upstream commands as examples, not as Loong-Adaptation
    entry points. Use only diagnostics compatible with the frozen task.
+
+## Check file placement before submitting
+
+If the handoff contains `placement`, inspect the rejected draft in the editable
+checkout. The candidate ID still points to the previous snapshot. Use the
+relative `path` and optional `line` as data, never as shell input. Confirm the
+`signal` against the file and frozen roles. Move misplaced definitions, fix
+imports, and restore unrelated registration or shared logic. Check for other
+violations before returning. If the required destination is outside the frozen
+scope, report the missing authorization. Never expand the plan or reset the
+workspace to the previous snapshot.
+
+Read the frozen `placement.paths` when present. Inspect the matching registry
+and a sibling package from `reference_packages` to understand construction,
+sampling, configuration and launch conventions. Those examples grant no
+additional writes. Keep model classes in the model package, dataset and
+sampler implementations in the data package, and model-specific branches out
+of shared training code. Only add the model's declarations to registration
+files. Report missing permissions with the exact path and reason.
+
+From the trusted project root, use `python3 -m scripts.check_placement --frozen "$frozen"`
+when the task has a placement plan and the freeze is accessible. Correct
+misplaced files in the authorized checkout. A local check gives diagnostics
+only. The runtime validates the captured candidate independently.
 
 ## Write the adaptation handoff
 

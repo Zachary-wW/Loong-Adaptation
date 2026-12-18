@@ -14,6 +14,55 @@ Their freeze and GOAL retain that label. A fixture result is not evidence of a r
 `official_target` evidence is produced only by `target` from an `official_base` freeze with a positive GPU budget.
 The Task result itself has `formal_acceptance: false`; only the Judge can publish a formal receipt after reading the protected evidence.
 
+## Discover idle GPUs
+
+Run from the repository root. With no cluster options the command observes local GPUs, respecting an existing `CUDA_VISIBLE_DEVICES` mask. For Kubernetes, supply a namespace and label selector in the operator's authorized context. Choose the actual GPU resource key if it differs from `nvidia.com/gpu`. The resource quantity must count devices.
+
+```sh
+python3 -m task.resources --gpus "$world_size"
+python3 -m task.resources --namespace "$namespace" --selector "$selector" \
+  --resource-key "$gpu_resource" --gpus "$world_size" \
+  --peak-mib "$measured_peak_mib" --margin-mib "$margin_mib" > "$run/allocation.json"
+```
+
+Use a measured per-device peak for a comparable workload plus headroom, or an explicit `--min-free-memory-mib`. Without a floor, `idle_only` reports idle devices with unknown capacity for the workload. Only `available` carries a usable floor. Keep the full discovery record when passing it to a binder. `validate_allocation` checks the ordered device and UUID lists, at least two observations, the per-device free-memory minima and the declared floor. If supplied, the measured peak plus margin must equal that floor. These checks cannot prove the worker is still idle. `unavailable` exits 2. A nonzero `probe_errors` count means some workers could not be evaluated.
+
+Discovery checks each ready GPU container with `nvidia-smi` across multiple snapshots. Each selected device must keep the same identity, show zero utilization and no compute process, and meet the floor in every snapshot. The weakest selected device's minimum observed free memory determines the first sort key. All devices come from a single container. The output records where the devices were observed. No Pod name, namespace, or machine is preferred. Discovery neither schedules a job nor reserves devices. Bind on the selected worker and repeat discovery if its identity or capacity changes.
+
+## Placement checks
+
+`goal inspect` takes the owner’s explicit `write_paths`. Formulation checks them
+against the original input and rejects additions, omissions or duplicates.
+For tasks with `placement`, specify `model_key` and a `paths` mapping with
+exactly those paths. The landing directory must have the `model` role. Use
+non-overlapping canonical paths. `reference_packages` contains optional sibling
+names for inspection. These names confer no write access.
+
+| Role | Static check |
+| --- | --- |
+| `model`, `data` | The landing package needs a Python module outside `__init__.py` defining a top-level class or function. Imports, constants and empty files alone do not count. Check common model, policy, dataset and sampler class names, base classes and conventional filenames. |
+| `config`, `example` | Config accepts JSON, YAML, TOML and Markdown. Example scripts are checked for misplaced Python classes. |
+| `registration` | Preserve the existing Python AST except supported key declarations, dictionary entries and lazy import builders for this model. |
+| `shared` | Preserve the class inventory and reject changes to conditional branches naming this model key. |
+| `log` | Only an individual Markdown file. |
+
+Preflight hashes the protected portion of TARGET before editing. The managed
+Workflow checks a staged snapshot before publishing it and rechecks any reused
+snapshot. Direct TARGET binding also checks the snapshot before allocating a
+training attempt. The following read-only commands run the same placement rules.
+
+```sh
+# Before freeze, task.yaml must point to an unchanged TARGET and draft must be separate.
+python3 -m scripts.check_placement --task "$task" --candidate "$draft"
+# After freeze, use the task's editable workspace and recorded baseline.
+python3 -m scripts.check_placement --frozen "$frozen"
+```
+
+These checks never import the candidate. They cover common structural errors.
+Review dynamic imports, code reuse, framework semantics and the actual runtime
+builders separately. Tasks without a plan retain the Workflow path checks.
+The diagnostic command requires a plan and issues no receipt.
+
 ## Contract fields
 
 New tasks require `schema_version: "2"`. Goal and recipe commands supply it automatically. Other record types have independent schemas. Unknown fields and duplicate YAML keys are rejected.
@@ -26,6 +75,7 @@ The current CLI supports `train` and `training`. Other scopes are not exposed by
 | `task_id`, `model`, `scope`, `schema_version`, `evidence_kind` | Task identity and explicit evidence classification. |
 | `base_paths` | Nonempty source-directory bindings. Each binding has `path`, `version`, and optional expected `sha256`. |
 | `transplant_path`, `landing_dir`, `write_paths` | Existing TARGET root, relative landing path, and relative authorized writes. |
+| `placement` | Optional owner-approved mapping of component roles to the exact write scope. See [placement checks](#placement-checks). |
 | `base_env`, `target_env` | Python executable, exact `python_version`, environment `version`, and versioned `manifest` binding. |
 | `assets` | Task-declared bindings for inputs such as checkpoints, datasets and probes. |
 | `base_launch` | Source-contained Python entrypoint and cwd, argument array, environment whitelist, timeout, and extra artifact paths. |
@@ -58,7 +108,7 @@ The arguments must bind `{output_dir}`. There is no shell expansion or command o
 `env` permits `PATH`, `PYTHONPATH`, `CUDA_VISIBLE_DEVICES`, `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `TOKENIZERS_PARALLELISM`, `NCCL_DEBUG`, and `CUBLAS_WORKSPACE_CONFIG`.
 The runner does not inherit the caller's environment. `PYTHONPATH` entries must be absolute source-contained paths.
 Caches, HOME, and temporary files point inside the attempt directory. User-site imports and bytecode writes are disabled.
-For GPU tasks, Preflight checks the local NVIDIA inventory and the explicitly selected devices.
+For GPU tasks, Preflight checks the local NVIDIA inventory and the explicitly selected devices. If supplied, `base_launch.gpu_uuids` must match those devices in rank order. Both BASE and TARGET recheck occupancy and memory before launch.
 
 ## Collection protocol
 

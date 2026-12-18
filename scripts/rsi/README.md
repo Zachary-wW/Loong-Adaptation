@@ -1,12 +1,12 @@
 # RSI 第一阶段 · 从回修案例学习排查建议
 
-这个版本只优化一个决策。收到可修复的 Judge FAIL 后，Agent 应该先查哪里？例如，采样器选错时先检查种子和分片，实际 builder 被回退时先检查分发路径。策略可以选择一个已审阅的排查动作，也可以不提建议。
+这个版本只优化一个决策。代码落点检查或 Judge 检查发现可修复问题后，Agent 应该先查哪里？例如，采样器选错时先检查种子和分片，实际 builder 被回退时先检查分发路径。策略可以选择一个已审阅的排查动作，也可以不提建议。
 
-线上回修由 Clawo 和 Judge 负责。离线 RSI 读取复核过的案例，尝试改进下一次运行使用的排查策略。策略没有权限更改验收、GPU 预算、修复次数、代码写入范围或现有运行。
+Clawo 编排回修，Workflow 在发布候选前检查代码落点，Judge 验收已发布的候选。离线 RSI 读取复核过的案例，尝试改进下一次运行使用的排查策略。策略没有权限更改验收、GPU 预算、修复次数、代码写入范围或现有运行。
 
 ```mermaid
 flowchart TD
-  A[当前候选与 Judge 回执] --> B{原工作流允许回修?}
+  A[草稿落点诊断或候选 Judge 回执] --> B{原工作流允许回修?}
   B -->|允许| C[提取诊断信号并记录事件]
   B -->|其他状态| D[沿用原路由]
   C --> E[可选建议写入 handoff.json]
@@ -57,9 +57,27 @@ python3 -m scripts.rsi verify runs/rsi/03
 cmp runs/rsi/01/selected.json runs/rsi/03/selected.json
 ```
 
+### 代码落点回放
+
+```sh
+python3 -m scripts.rsi demo --placement --output runs/rsi/placement
+python3 -m scripts.rsi verify runs/rsi/placement
+```
+
+演示在临时目录中注入两组六类错误，用真实静态检查器生成信号。每类信号只允许一个预先审阅的动作或放弃建议。空策略在训练集和留出集均从 0/6 提升到 6/6，重复拟合保留原策略。这里测量的是规则匹配。两组使用相同的错误类别，不能据此推断新模型能修好多少次。
+
+| 信号 | Agent 首先检查什么 | 复核动作 |
+| --- | --- | --- |
+| `misplaced_model` | 模型实现所在文件、目标模型包和导入路径 | `place_model` |
+| `missing_model` | 主模型目录中是否缺少实现文件 | `place_model` |
+| `misplaced_data` | 数据集和采样器能否移入授权的数据包 | `place_data` |
+| `config_file` | 配置目录内的非配置文件 | `restrict_config` |
+| `registration_scope` | 是否改动已有注册项或在注册文件中加入实现 | `restrict_registration` |
+| `shared_logic` | 共享代码中新增的类或模型专属分支 | `isolate_shared` |
+
 ## 2. 采集自己的案例
 
-在带 `collector` 的 [Workflow 配置](../../goal/workflow/README.md)中添加下面的字段。省略 `rsi_policy` 时沿用原行为。使用空策略即可只采集事件。每次运行的配置和策略摘要随 Workflow 绑定，旧运行继续使用原 checkout。
+在带 `collector` 的 [Workflow 配置](../../goal/workflow/README.md)中添加下面的字段。省略 `rsi_policy` 后仍执行已冻结的落点检查和授权回修，关闭在线事件归档与建议。使用空策略即可只采集事件。每次运行的配置和策略摘要随 Workflow 绑定，旧运行继续使用原 checkout。
 
 ```json
 {
@@ -67,9 +85,11 @@ cmp runs/rsi/01/selected.json runs/rsi/03/selected.json
 }
 ```
 
-只有原路由已经允许、诊断可识别的回修才会产生事件。事件保存在受保护运行目录的 `rsi-events/<id>.json`，记录来源、任务组摘要、回执摘要组合、症状、策略摘要和建议 ID。重复派发同一组回执使用同一 ID。事件不复制原始日志、文件路径或自由文本。事件里的 `formal_acceptance` 始终为 `false`。
+只有原路由已经允许、诊断可识别的回修才会产生事件。事件保存在受保护运行目录的 `rsi-events/<id>.json`，记录来源、任务组摘要、证据标识、症状、策略摘要和建议 ID。Judge 事件用回执摘要组合标识。落点事件用运行、Clawo 验证编号、冻结计划与草稿诊断共同计算 ID。事件不复制原始日志、文件路径或自由文本。事件里的 `formal_acceptance` 始终为 `false`。
 
-对照失败回执、修复补丁和后续回执，判断哪项检查最值得先做。不要直接把当时的建议当作正确答案。证据不足就暂不纳入案例。有依据认为不应提供建议时使用 `abstain`。
+受管任务声明 `placement` 后，两阶段都先检查落点。比如 `data/wrong.py` 第 1 行定义了模型类，Agent 会在 `handoff.json` 的 `placement` 中看到相对路径、行号、`misplaced_model` 和草稿摘要。它应核对冻结的 `placement.paths`，移动定义并修正导入。路径和行号仅留在受保护的运行记录中。没有可用的数据包等合法目标时，应报告缺失权限。
+
+对照失败诊断、修复补丁和后续回执，判断哪项检查最值得先做。不要直接把当时的建议当作正确答案。证据不足就暂不纳入案例。有依据认为不应提供建议时使用 `abstain`。
 
 ```sh
 python3 -m scripts.rsi review --event "$TRAIN_EVENT" \
@@ -85,6 +105,7 @@ python3 -m scripts.rsi verify runs/rsi/trial
 | 阶段 | 可选动作 |
 | --- | --- |
 | 适配 | `registration`、`dataset`、`builder`、`sampler`、`sample_order`、`trainer` |
+| 代码落点 | 见[代码落点回放](#代码落点回放)，独立于 Judge 信号 |
 | 精度 | `forward`、`update` |
 | 任一 | `abstain` |
 
@@ -105,9 +126,11 @@ python3 -B -m unittest tests.integration.test_rsi
 # 使用已配置的 Node.js 22 和 Clawo 8.6.0
 WORKFLOW_CLAWO_PACKAGE="$WORKFLOW_CLAWO_PACKAGE" python3 -B -m unittest \
   tests.workflow.test_workflow.WorkflowTests.test_managed_precision_data_regression_returns_to_adaptation
+WORKFLOW_CLAWO_PACKAGE="$WORKFLOW_CLAWO_PACKAGE" python3 -B -m unittest \
+  tests.workflow.test_workflow tests.workflow.test_workflow_target -k placement
 ```
 
-第二条测试运行真实 Clawo 编排和本地 Judge，使用脚本模拟候选 Agent，验证精度阶段出现 Data 失败后，适配阶段能收到建议，后续阶段不会继承旧提示。环境准备见 [CPU 测试指南](../../docs/local-cpu-testing.md)。
+后两条命令使用真实 Clawo 和本地 Judge，候选 Agent 由脚本模拟。第二条覆盖精度阶段的 Data 回归。第三条覆盖落点修复、精度阶段回退、重复违规、共享预算和越权写入阻断，并验证归档诊断被修改后无法采集。TARGET 桥接测试用 CPU 模拟调度，检查重复违规时不会提交任务、修复后仅提交通过检查的快照。环境准备见 [CPU 测试指南](../../docs/local-cpu-testing.md)。
 
 要判断真实适配是否变好，仍需在固定任务、模型和预算下比较有无建议的独立运行，观察首次成功率、回修次数和耗时，并保留现有样本、loss 和完整性检查。真实训练遵循[验收协议](../../docs/contracts.md)。
 
@@ -118,6 +141,8 @@ python3 -m scripts.rsi harvest "$MANAGED_RUN_DIR" --output runs/rsi/pending
 ```
 
 输入目录应包含同一受管运行的 `binding.json`、`run.json`、`attempts.json` 和 Judge 回执树。此前未启用 RSI 的运行也可以使用，按空策略记录。工具按当前候选和 attempt 找到最终 PASS，核对对应四项检查，再沿工作流实际采用的回修记录查找失败候选。缺失回执、摘要或身份冲突会阻止提取。无需访问 GPU 或执行候选代码。
+
+落点回修还需保留 `clawo/<run_id>/evidence/`。工具核对草稿失败和最终候选通过的 Clawo 证据、诊断摘要与候选身份。精度阶段按访问次数和尝试序号选取最后一次落点检查。若该次检查失败、缺少证据或候选摘要不一致，采集停止，早期通过记录无法替代。若开启了在线采集，还会核对 `rsi-events/` 中对应事件。落点失败时未发布新快照，也没有该草稿的 Judge 回执。
 
 一个运行可能有多次修复。最终通过只能说明后续候选完成了检查，无法证明哪一条建议有效。命令将可识别的失败写入独立的新目录，供第 2 节的 `review` 使用。它只核对本地记录的关联，不重做 Clawo 验证、原始产物核验或正式验收。请使用可信归档，保持原目录只读。
 
@@ -145,14 +170,14 @@ python3 -m scripts.rsi.probe --policy runs/rsi/01/selected.json \
 
 ## 8. 从修复差异归纳经验
 
-当受管运行保留了失败候选和最终候选的完整快照时，可以进一步分析两者之间的变化。仅有回执时仍使用 `harvest`。
+Judge 回修需要失败候选和最终候选的完整快照，只有回执时使用 `harvest`。落点回修只需保留最终候选快照与第 5 节的证据。草稿的 `placement` 字段记录被拒草稿摘要和最终候选 ID。工具核验最终快照后，按信号生成待复核建议，不推断代码差异，也不把落点事件发送给模型。
 
 ```sh
 python3 -m scripts.rsi distill "$MANAGED_RUN_DIR" --output runs/rsi/drafts
 cat runs/rsi/drafts/drafts.json
 ```
 
-工具先按第 5 节复核回执，再检查两个快照的树摘要。它比较 Python、Shell、JSON、YAML 和 TOML 文件。JSON 对象比较顶层键，其他文本按变动行提取组件关键词。大于 1 MB 的文件跳过，统计只涉及上述扩展名。此方法可能漏掉行顺序、重复行或嵌套配置的变化。失败到最终通过之间可能包含多个修复，无法据此认定因果。
+对 Judge 回修，工具先按第 5 节复核回执，再检查两个快照的树摘要。它比较 Python、Shell、JSON、YAML 和 TOML 文件。JSON 对象比较顶层键，其他文本按变动行提取组件关键词。大于 1 MB 的文件跳过，统计只涉及上述扩展名。此方法可能漏掉行顺序、重复行或嵌套配置的变化。失败到最终通过之间可能包含多个修复，无法据此认定因果。
 
 - 默认只在单一失败信号与单一变动组件相符时生成初步建议，其余保留空值。草稿包含事件、候选 ID、变动统计和待复核动作。
 - 可选的 `--model MODEL --allow-model-call` 会调用一次本机 Codex CLI，按固定动作表归纳整批案例。题面仅包含预定义动作、诊断信号、组件名与计数，最大 8 KiB。CLI 自身的上下文、外部提供方和用量仍由本机配置决定。模型返回的自由文本、未知动作或缺乏对应组件的建议会被拒绝。常规测试不消耗模型额度。

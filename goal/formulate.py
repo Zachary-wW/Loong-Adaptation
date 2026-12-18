@@ -64,6 +64,16 @@ def _revalidate_inspection(inspection: dict) -> list[Path]:
     source_path = absolute_path(source.get("path"), Path("/"), "inspection.input.path")
     require(sha256_file(source_path) == source.get("sha256"),
             f"basic model input changed since inspection: {source_path}")
+    original = load_mapping(source_path, "basic model input")
+    owner = inspection.get("owner_inputs")
+    require(isinstance(owner, dict), "missing inspected owner inputs")
+    for field in ("landing_dir", "write_paths", "placement"):
+        require(owner.get(field) == original.get(field),
+                f"inspected {field} differs from the owner input")
+    if original.get("transplant_path"):
+        target = absolute_path(original["transplant_path"], source_path.parent, "transplant_path")
+        require(str(target) == inspection.get("transplant_path"),
+                "inspected transplant_path differs from the owner input")
     inputs = [source_path]
 
     bases = inspection.get("base_paths")
@@ -348,11 +358,15 @@ def _compose(inspection: dict, analysis: dict) -> tuple[dict, list[str]]:
     if owner_inputs.get("landing_dir") is not None:
         require(task["landing_dir"] == owner_inputs["landing_dir"],
                 "analysis landing_dir disagrees with the inspected value")
-    if owner_inputs.get("write_paths") is not None:
-        require(isinstance(owner_inputs["write_paths"], list), "inspected write_paths is invalid")
-        missing_writes = set(owner_inputs["write_paths"]) - set(task["write_paths"])
-        require(not missing_writes,
-                "analysis dropped inspected write_paths: " + ", ".join(sorted(missing_writes)))
+    authorized = owner_inputs.get("write_paths")
+    require(isinstance(authorized, list) and authorized and
+            all(isinstance(path, str) for path in authorized + writes),
+            "provide explicit owner write_paths and repeat inspection")
+    require(len(set(authorized)) == len(authorized) and sorted(writes) == sorted(authorized),
+            "analysis write_paths must exactly match inspected owner write_paths")
+    task["write_paths"] = authorized
+    if owner_inputs.get("placement") is not None:
+        task["placement"] = owner_inputs["placement"]
 
     answers = _answers(analysis)
     unresolved = []

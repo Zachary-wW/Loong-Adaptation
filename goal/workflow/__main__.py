@@ -93,6 +93,8 @@ def prepare_candidate(directory, binding, task, collector, expected, sandbox):
          **({"baseline_snapshot_digest": current["snapshot_digest"]}
             if binding["evidence_kind"] == TARGET else {}),
          **({"cpu_sandbox": sandbox} if sandbox is not None else {})})
+    if "placement" in task:
+        binding["placement_digest"] = sha(canonical(task["placement"]))
     binding["workspace_baseline"] = baseline
     binding["write_paths"] = task["write_paths"]
 
@@ -226,6 +228,9 @@ def load(directory):
     require(str(ENTRY) == binding["entry"] and sys.executable == binding["python"]
             and sha(Path(sys.executable).read_bytes()) == binding["python_digest"], "Workflow entry or Python changed")
     task = read(Path(binding["frozen"]) / "task.yaml")
+    if "workspace_baseline" in binding:
+        expected_plan = sha(canonical(task["placement"])) if "placement" in task else None
+        require(binding.get("placement_digest") == expected_plan, "frozen placement plan changed")
     expected_mode = TARGET if task.get("evidence_kind") == "official_base" else FIXTURE
     require(binding.get("evidence_kind") == expected_mode,
             "Workflow evidence mode and checks differ from the frozen task")
@@ -279,6 +284,17 @@ def checked_state(binding, clawo, *, live=False):
     return run, detached
 
 
+def placement_status(run, state):
+    for stage in STAGES:
+        node = stage + "-placement"
+        if (run.get("currentNode") or "").startswith(node):
+            key = run["nodes"][node].get("evidenceId")
+            issue = state.get("placement_checks", {}).get(key, {})
+            if issue.get("status") in ("FAIL", "BLOCKED"):
+                return {"placement": issue}
+    return {}
+
+
 def handoff(binding, run, detached, attempts, current):
     current_node = run.get("currentNode")
     stage = next((s for s in STAGES if (current_node or "").startswith(s + "-")), None)
@@ -317,6 +333,7 @@ def handoff(binding, run, detached, attempts, current):
                 k: getattr(current.identity, k) for k in ("candidate_id", "candidate_digest", "env_launch_digest")},
             "checks": checks, "run_contract_verdict": verdict, "accepted": accepted,
             "formal_acceptance": formal, "reason": reason,
+            **placement_status(run, attempts.state),
             "actions_remaining": remaining, "route_policy": disposition(failure) if remaining else None,
             "seconds_remaining": max(0, binding["deadline"] - time.time())}
 
@@ -371,7 +388,8 @@ def run_command(args):
                 "formal_acceptance": False,
                 "reason": target_error or "TARGET is unbound until the first dispatched candidate verifier",
                 "checks": {},
-                "actions_remaining": binding["repair_limit"],
+                "actions_remaining": binding["repair_limit"] - len(attempts.get("actions", {})),
+                **placement_status(run, attempts),
                 "seconds_remaining": max(0, binding["deadline"] - time.time()),
             }).decode(), end="", flush=True)
             return 2 if run["state"] in TERMINAL else 0

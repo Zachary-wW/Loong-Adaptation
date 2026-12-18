@@ -483,6 +483,15 @@ class TaskContractTests(CliFixture):
         self.assertEqual(contract["gpu_inventory"]["visible_devices"], ["0"])
         self.assertEqual(contract["gpu_inventory"]["selected_uuids"], ["GPU-fixture-zero"])
 
+    def test_gpu_discovery_identity_must_survive_preflight(self):
+        env = self._gpu_stub("printf '3,GPU-replaced\\n'\n")
+        self.task["budget"].update(gpus=1, max_gpu_hours=1, min_free_memory_mib=4096)
+        self.task["base_launch"]["env"]["CUDA_VISIBLE_DEVICES"] = "3"
+        self.task["base_launch"]["gpu_uuids"] = ["GPU-planned"]
+        self.save()
+        with patch.dict(os.environ, env), self.assertRaisesRegex(TaskError, "UUIDs changed"):
+            preflight(load(self.task_path), self.task_path, self.output, allow_fixture=True)
+
     def test_review_gpu_guard_persists_nonzero_inventory_command(self):
         attempt = self.root / "attempt"
         attempt.mkdir()

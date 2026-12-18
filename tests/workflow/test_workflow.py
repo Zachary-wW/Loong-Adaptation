@@ -218,6 +218,10 @@ class WorkflowTests(WorkflowFixture):
     def setUp(self):
         super().setUp()
         self.assertIsNotNone(shutil.which("node"), "Clawo runner tests require Node.js 22 on PATH")
+        if self._testMethodName.startswith("test_managed_placement"):
+            self.task["write_paths"].append("data")
+            self.task["placement"] = {"model_key": "fixture", "paths": {
+                "model": "model", "data": "data", "WORK_LOG.md": "log"}}
         self.prepare_integration()
         self.config_for()
         self.managed = ""
@@ -367,6 +371,105 @@ class WorkflowTests(WorkflowFixture):
         publish(recipe, {"registry": "fixture", "builder": "fallback", "sampler": "reverse"})
         changed = self.run_cli("status", run, code=2)
         self.assertIn("editable candidate differs", changed["reason"])
+
+    def run_placement(self, scenario, *, policy=None, success=False):
+        config = self.managed_config(scenario)
+        if policy is not None:
+            config["rsi_policy"] = {"version": "1", "rules": policy}
+        publish(self.workflow_config, config)
+        directory = self.protected / "runs" / scenario
+        self.run_cli("start", scenario)
+        terminal = self.terminal(scenario, timeout=45)
+        if success:
+            self.assertEqual(terminal["state"], "completed", "\n".join(
+                f"{path.name}: {path.read_text()}" for path in
+                (directory / "clawo" / scenario / "evidence").glob("**/checks/*.log")))
+        result = self.run_cli("status", scenario, code=0 if success else 2)
+        self.assertEqual(result["accepted"], success, result)
+        self.assertFalse(result["formal_acceptance"])
+        return directory, result
+
+    def test_managed_placement_repair(self):
+        directory, result = self.run_placement("placement", policy={"misplaced_model": "place_model"}, success=True)
+        self.assertEqual(self.jsonl(directory / "goals.jsonl"),
+                         ["adaptation-goal", "adaptation-goal", "precision-goal"])
+        self.assertEqual(result["actions_remaining"], 0)
+        hint, = self.jsonl(directory / "hints.jsonl")
+        self.assertEqual(hint["action"], "place_model")
+        state = json.loads((directory / "attempts.json").read_text())
+        evidence, = state["actions"]
+        rejected = "c-" + state["placement_checks"][evidence]["draft_digest"]
+        for folder in ("snapshots", "receipts"):
+            self.assertFalse((directory / folder / rejected).exists())
+        event_path, = (directory / "rsi-events").glob("*.json")
+        observation = json.loads(event_path.read_text())
+        self.assertEqual(observation["signals"], ["misplaced_model"])
+        self.assertNotIn("wrong.py", event_path.read_text())
+        from scripts.rsi.__main__ import load
+        from scripts.rsi.distill import distill
+        from scripts.rsi.harvest import harvest
+        from task import TaskError
+
+        self.assertEqual(harvest(directory, load)[0], [observation])
+        with patch("scripts.rsi.distill.model_actions", side_effect=AssertionError):
+            draft, = distill(directory, load, model="unused")["drafts"]
+        self.assertTrue(draft["needs_review"])
+        self.assertEqual(draft["action"], "place_model")
+        self.assertNotIn("changes", draft)
+        self.assertEqual(draft["placement"]["passing_candidate"], result["current_candidate"]["candidate_id"])
+
+        def tamper(path):
+            content = load(path)
+            if path.name == "attempts.json":
+                content["placement_checks"][evidence]["signal"] = "config_file"
+            return content
+
+        with self.assertRaisesRegex(TaskError, "placement evidence mismatch"):
+            harvest(directory, tamper)
+
+        def stale_pass(path):
+            content = load(path)
+            if path.name == "attempts.json":
+                content["placement_checks"]["precision-placement-v02-01"] = {
+                    "status": "FAIL", "draft_digest": rejected[2:]}
+            return content
+
+        with self.assertRaisesRegex(TaskError, "placement PASS"):
+            harvest(directory, stale_pass)
+
+    def test_managed_placement_shares_judge_budget_without_policy(self):
+        directory, result = self.run_placement("placement-budget")
+        self.assertEqual(result["actions_remaining"], 0)
+        self.assertEqual(result["checks"]["numerics"]["status"], "FAIL")
+        self.assertFalse((directory / "rsi-events").exists())
+        self.assertEqual(self.jsonl(directory / "goals.jsonl"),
+                         ["adaptation-goal", "adaptation-goal", "precision-goal"])
+
+    def test_managed_placement_in_precision_reopens_adaptation(self):
+        from scripts.rsi.__main__ import load
+        from scripts.rsi.harvest import harvest
+
+        directory, result = self.run_placement("placement-precision", success=True)
+        self.assertEqual(self.jsonl(directory / "goals.jsonl"),
+                         ["adaptation-goal", "precision-goal", "adaptation-goal", "precision-goal"])
+        self.assertEqual(result["actions_remaining"], 0)
+        sample, = harvest(directory, load)[0]
+        self.assertIsNone(sample["suggestion"])
+        self.assertEqual(sample["signals"], ["misplaced_model"])
+
+    def test_managed_placement_repeat_stops_before_judge(self):
+        directory, result = self.run_placement("placement-repeat", policy={})
+        self.assertEqual(result["placement"]["signal"], "misplaced_model")
+        self.assertEqual(result["actions_remaining"], 0)
+        self.assertEqual(len(list((directory / "rsi-events").glob("*.json"))), 1)
+        self.assertFalse((directory / "receipts").exists())
+        self.assertEqual(self.jsonl(directory / "goals.jsonl"), ["adaptation-goal", "adaptation-goal"])
+
+    def test_managed_placement_blocks_unauthorized_changes(self):
+        directory, result = self.run_placement("placement-unauthorized", policy={})
+        self.assertEqual(result["actions_remaining"], 1)
+        self.assertFalse((directory / "rsi-events").exists())
+        self.assertEqual(self.jsonl(directory / "goals.jsonl"), ["adaptation-goal"])
 
     def test_managed_precision_data_regression_returns_to_adaptation(self):
         from scripts.rsi.demo import examples

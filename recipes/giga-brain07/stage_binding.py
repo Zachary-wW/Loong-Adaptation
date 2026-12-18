@@ -10,9 +10,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
+import re
 import sys
 import textwrap
 from dataclasses import dataclass
@@ -29,7 +31,10 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from task import SCHEMA_VERSION, TaskError
 from task.preflight import cuda_include_path, cuda_ptxas_path, fingerprint, overlaps
+from task.resources import validate_allocation
 from task.schema import validate
+from framework_layout import placement_for
+from launch_fsdp2 import FSDP_SETTINGS
 from provenance import (MAX_BASE_RUNS, SAMPLE_PLAN_SCHEMA_VERSION, Window, output_path,
                         provenance, strict_json)
 
@@ -372,7 +377,7 @@ def _stage_probe_package(
     if not probe.is_file():
         raise FileNotFoundError(probe)
     source_package = PROJECT_ROOT / "task"
-    package_files = ("__init__.py", "schema.py", "preflight.py")
+    package_files = ("__init__.py", "schema.py", "preflight.py", "placement.py")
     for name in package_files:
         source = source_package / name
         if not source.is_file():
@@ -394,6 +399,34 @@ def _stage_probe_package(
 
 def _same_lexical_path(left: Path, right: Path) -> bool:
     return os.path.normpath(str(left)) == os.path.normpath(str(right))
+
+
+def validate_launch(config):
+    """Only accept native settings the staged launcher can actually honor."""
+    launch = config["launch"]
+    train = config["train"]
+    if not isinstance(launch, dict) or not isinstance(train, dict):
+        raise ValueError("launch and train must be mappings")
+    devices = launch.get("gpu_ids")
+    if not isinstance(devices, list) or not devices or any(
+        type(i) is not int or i < 0 for i in devices
+    ) or len(set(devices)) != len(devices):
+        raise ValueError("A2D config requires unique non-negative GPU ordinals")
+    world = len(devices)
+    for section, key, expected in (
+        (launch, "world_size", world), (train, "world_size", world),
+        (launch, "num_processes", world), (launch, "num_machines", 1),
+        (launch, "distributed_type", "FSDP"), (launch, "mixed_precision", "no"),
+    ):
+        actual = section.get(key, expected)
+        if type(actual) is not type(expected) or actual != expected:
+            raise ValueError(f"explicit {key} differs from FSDP2 launcher, expected {expected}")
+    fsdp = launch.get("fsdp_config", {})
+    if not isinstance(fsdp, dict):
+        raise ValueError("launch.fsdp_config must be a mapping")
+    for key, value in fsdp.items():
+        if key not in FSDP_SETTINGS or str(value).lower() != FSDP_SETTINGS[key].lower():
+            raise ValueError(f"unsupported launch.fsdp_config.{key}")
 
 
 def _validate_config(
@@ -429,26 +462,53 @@ def _validate_config(
         ("train", "max_steps"): steps,
         ("train", "mixed_precision"): "no",
         ("train", "gradient_accumulation_steps"): 1,
-        ("launch", "gpu_ids"): [0],
-        ("dataloaders", "train", "batch_size_per_gpu"): 1,
         ("dataloaders", "train", "num_workers"): 0,
         ("dataloaders", "train", "persistent_workers"): False,
         ("optimizers", "type"): "AdamW",
-        ("optimizers", "betas"): ["__tuple__", 0.9, 0.95],
-        ("optimizers", "lr"): 2.5e-5,
-        ("optimizers", "eps"): 1e-8,
-        ("optimizers", "weight_decay"): 1e-10,
         ("schedulers", "type"): "WarmupCosineScheduler",
-        ("schedulers", "warmup_steps"): 10,
-        ("schedulers", "decay_steps"): 300,
-        ("schedulers", "end_value"): 0.1,
     }
     for keys, expected in checks.items():
         actual = get(*keys)
         if actual != expected or type(actual) is not type(expected):
             raise ValueError(f"A2D config {'/'.join(keys)} differs: {actual!r} != {expected!r}")
-    if any(type(gpu) is not int for gpu in get("launch", "gpu_ids")):
-        raise ValueError("A2D config GPU ordinal must be integer 0")
+    validate_launch(value)
+    if get("dataloaders", "train").get("prefetch_factor") is not None:
+        raise ValueError("precision plan with zero workers requires no prefetch_factor")
+    sampler = get("dataloaders", "train").get("sampler", {})
+    if not isinstance(sampler, dict) or sampler.get("type", "DefaultSampler") != "DefaultSampler":
+        raise ValueError("expected the native DefaultSampler")
+    if sampler.get("shuffle", True) is not True:
+        raise ValueError("TARGET requires the native shuffled sampler")
+    if "seed" in sampler and (type(sampler["seed"]) is not int or sampler["seed"] != get("train", "seed")):
+        raise ValueError("sampler seed must match the training seed used by TARGET")
+    checkpointing = get("train").get("activation_checkpointing", False)
+    patterns = get("train").get("activation_class_names")
+    if type(checkpointing) is not bool or (checkpointing and not (
+        isinstance(patterns, list) and len(patterns) == 1 and isinstance(patterns[0], str)
+        and re.fullmatch(r"Gemma2DecoderLayerWithExpert__##__(?:[1-9]|1[0-9]|2[0-6])", patterns[0])
+    )):
+        raise ValueError("unsupported activation checkpoint configuration")
+    batch = get("dataloaders", "train", "batch_size_per_gpu")
+    if type(batch) is not int or batch < 1:
+        raise ValueError("batch_size_per_gpu must be a positive integer")
+    if get("dataloaders", "train", "transform").get("image_cfg", {}).get("enable_image_aug", False):
+        raise ValueError("precision plan requires disabled image augmentation")
+
+    def numeric(x):
+        return type(x) in (float, int) and math.isfinite(x)
+
+    betas = get("optimizers", "betas")
+    if not isinstance(betas, list) or len(betas) != 3 or betas[0] != "__tuple__" or not all(
+        numeric(x) and 0 <= x < 1 for x in betas[1:]
+    ):
+        raise ValueError("invalid optimizer betas")
+    for key in ("lr", "eps", "weight_decay"):
+        x = get("optimizers", key)
+        if not numeric(x) or x < 0 or (key != "weight_decay" and x == 0):
+            raise ValueError(f"invalid optimizer {key}")
+    warmup, decay, end = (get("schedulers", k) for k in ("warmup_steps", "decay_steps", "end_value"))
+    if not (type(warmup) is type(decay) is int and 0 <= warmup < decay and numeric(end) and 0 <= end <= 1):
+        raise ValueError("invalid WarmupCosineScheduler parameters")
     dataset_sources = get("dataloaders", "train", "data_or_config")
     if not isinstance(dataset_sources, list) or len(dataset_sources) != 1:
         raise ValueError("A2D config requires exactly one dataset source")
@@ -458,8 +518,8 @@ def _validate_config(
             raise ValueError(f"A2D config train/{name} must be integer 0")
     if train.get("resume") is not None and train.get("resume") is not False:
         raise ValueError("A2D config cannot resume")
-    if type(train.get("seed", 6666)) is not int or train.get("seed", 6666) != 6666:
-        raise ValueError("A2D config requires seed 6666")
+    if type(train.get("seed")) is not int or train.get("seed") <= 0:
+        raise ValueError("A2D config requires a positive seed")
     expected_paths = {
         ("models", "pretrained"): checkpoint,
         ("dataloaders", "train", "data_or_config", "0", "data_path"): dataset,
@@ -497,19 +557,22 @@ def plan_inputs_for(sources: TaskSources) -> dict[str, Path]:
     }
 
 
-def read_approved_config(config: Path, sources: TaskSources, steps: int) -> tuple[bytes, dict[str, Any]]:
+def validate_config_bytes(config: Path, sources: TaskSources, steps: int, raw: bytes) -> dict[str, Any]:
     inputs = plan_inputs_for(sources)
-    raw = config.read_bytes()
-    value = _validate_config(
+    return _validate_config(
         config, checkpoint=sources.checkpoint, dataset=sources.dataset,
         tokenizer=sources.tokenizer, fast_tokenizer=inputs["fast_tokenizer"],
         norm_stats=inputs["norm_stats"], steps=steps, raw=raw,
     )
-    return raw, value
+
+
+def read_approved_config(config: Path, sources: TaskSources, steps: int) -> tuple[bytes, dict[str, Any]]:
+    raw = config.read_bytes()
+    return raw, validate_config_bytes(config, sources, steps, raw)
 
 
 def _load_sample_plan(
-    raw: bytes, steps: int, observed: dict[str, Any],
+    raw: bytes, steps: int, observed: dict[str, Any], world: int, batch: int,
 ) -> dict[str, list[str]]:
     plan = strict_json(raw)
     if not isinstance(plan, dict) or set(plan) != {
@@ -523,13 +586,13 @@ def _load_sample_plan(
     if plan["provenance"] != observed:
         raise ValueError("sample plan provenance differs from the approved config or native input digests")
     samples = plan["sample_ids_by_rank"]
-    if not isinstance(samples, dict) or set(samples) != {"0"}:
-        raise ValueError("sample plan must contain only rank 0")
-    values = samples["0"]
-    if not isinstance(values, list) or len(values) != steps or not all(
-        isinstance(value, str) and value.strip() for value in values
-    ):
-        raise ValueError(f"sample plan must contain exactly {steps} non-empty sample IDs for rank 0")
+    if not isinstance(samples, dict) or set(samples) != {str(i) for i in range(world)}:
+        raise ValueError("sample plan must contain every allocated rank exactly once")
+    for rank, values in samples.items():
+        if not isinstance(values, list) or len(values) != steps * batch or not all(
+            isinstance(value, str) and value.strip() for value in values
+        ):
+            raise ValueError(f"sample plan must contain exactly {steps * batch} non-empty sample IDs for rank {rank}")
     return samples
 
 
@@ -571,6 +634,9 @@ def build_task(
     sources: TaskSources,
     window: Window,
     approved_config: Path,
+    devices: list[int],
+    minimum: int,
+    uuids: list[str] | None,
 ) -> dict[str, Any]:
     cuda_include = cuda_include_path(cuda_include)
     ptxas = cuda_ptxas_path(cuda_include)
@@ -608,10 +674,18 @@ def build_task(
         if not path.is_file():
             raise ValueError(f"required input is not a file: {path}")
 
+    placement = placement_for(sources)
     approved_bytes, config_value = read_approved_config(config, sources, window.steps)
+    world = len(devices)
+    if len(config_value["launch"]["gpu_ids"]) != world:
+        raise ValueError("allocation must match the approved world size")
+    batch = config_value["dataloaders"]["train"]["batch_size_per_gpu"]
+    optimizer = dict(config_value["optimizers"])
+    scheduler = dict(config_value["schedulers"])
+    optimizer["betas"] = optimizer["betas"][1:]
     observed = provenance(config, approved_bytes, plan_inputs_for(sources))
     plan_bytes = sample_plan.read_bytes()
-    samples = _load_sample_plan(plan_bytes, window.steps, observed)
+    samples = _load_sample_plan(plan_bytes, window.steps, observed, world, batch)
     plan_inputs = observed["inputs"]
     evidence = {"approved-config.json": approved_bytes, "sample-plan.json": plan_bytes}
     config_fast = Path(
@@ -632,6 +706,7 @@ def build_task(
     # The native config must consume the immutable staged copies, not mutable
     # artifact paths that Preflight would otherwise never fingerprint.
     config_value = json.loads(json.dumps(config_value))
+    config_value["launch"]["gpu_ids"] = devices
     transform = config_value["dataloaders"]["train"]["transform"]
     norm_paths = transform["norm_cfg"].get("norm_stats_path")
     for key in norm_paths:
@@ -695,7 +770,8 @@ def build_task(
         ],
         "transplant_path": str(sources.transplant_path),
         "landing_dir": sources.landing_dir,
-        "write_paths": [sources.landing_dir, *sources.extra_write_paths, "WORK_LOG.md"],
+        "write_paths": list(placement["paths"]),
+        "placement": placement,
         "base_env": {
             "python": str(base_python),
             "python_version": py_version,
@@ -726,10 +802,11 @@ def build_task(
                     *sources.base_paths,
                     stage_root,
                 )),
-                "CUDA_VISIBLE_DEVICES": "0",
+                "CUDA_VISIBLE_DEVICES": ",".join(map(str, devices)),
                 "TOKENIZERS_PARALLELISM": "false",
             },
-            "timeout_seconds": 3600,
+            **({"gpu_uuids": uuids} if uuids is not None else {}),
+            "timeout_seconds": min(3600, 7200 // (world * window.base_repetitions)),
             "artifacts": ["checkpoint.json", "native-observation.json"],
         },
         "target_launch": {
@@ -739,19 +816,13 @@ def build_task(
             "bind_before": "formal_acceptance",
         },
         "training": {
-            "seed": 6666,
+            "seed": config_value["train"]["seed"],
             "precision": "fp32",
-            "micro_batch_size": 1,
-            "world_size": 1,
+            "micro_batch_size": batch,
+            "world_size": world,
             "gradient_accumulation_steps": 1,
-            "optimizer": {
-                "name": "AdamW",
-                "config": {"betas": [0.9, 0.95], "lr": 2.5e-5, "eps": 1e-8, "weight_decay": 1e-10},
-            },
-            "scheduler": {
-                "name": "WarmupCosineScheduler",
-                "config": {"warmup_steps": 10, "decay_steps": 300, "end_value": 0.1},
-            },
+            "optimizer": {"name": optimizer.pop("type"), "config": optimizer},
+            "scheduler": {"name": scheduler.pop("type"), "config": scheduler},
             "step_unit": "global_optimizer_step",
             "start_step": 0,
             "steps": window.steps,
@@ -767,8 +838,8 @@ def build_task(
             "rule": {"kind": "absolute_difference", "metric": "total_loss", "atol": 0.01, "inclusive": False},
         },
         "budget": {
-            "gpus": 1,
-            "min_free_memory_mib": 81920,
+            "gpus": world,
+            "min_free_memory_mib": minimum,
             "max_base_runs": MAX_BASE_RUNS,
             "max_gpu_hours": 2,
             "max_wall_seconds": 7200,
@@ -793,8 +864,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--steps", type=int, required=True, help="number of optimizer steps starting at zero")
     parser.add_argument("--base-repetitions", type=int, required=True, help="approved BASE run count")
     parser.add_argument("--target-repetitions", type=int, required=True, help="approved TARGET run count")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--devices", help="allocated GPU indices in rank order")
+    group.add_argument("--allocation", type=Path, help="task.resources result")
+    parser.add_argument("--min-free-memory-mib", type=int)
     args = parser.parse_args(argv)
     try:
+        minimum = args.min_free_memory_mib
+        uuids = None
+        if args.allocation:
+            if minimum is not None:
+                raise ValueError("use the memory floor from discovery")
+            devices, uuids, minimum = validate_allocation(strict_json(args.allocation.read_bytes()))
+        else:
+            devices = [int(i) for i in args.devices.split(",")]
+        if not isinstance(devices, list) or not devices or any(
+            type(i) is not int or i < 0 for i in devices
+        ) or len(devices) != len(set(devices)):
+            raise ValueError("expected unique non-negative GPU indices")
+        if type(minimum) is not int or minimum <= 0:
+            raise ValueError("supply a positive --min-free-memory-mib or a sized allocation")
         window = Window(args.steps, args.base_repetitions, args.target_repetitions)
         sources = load_task_input(args.task)
         if args.artifacts_root is not None and not _same_lexical_path(args.artifacts_root, sources.recipe_root):
@@ -809,6 +898,8 @@ def main(argv: list[str] | None = None) -> int:
                      sources.target_env.parent.parent, *plan_inputs_for(sources).values(),
                      sources.checkpoint, args.probe, cuda_include, cuda_ptxas_path(cuda_include),
                      sources.base_env, sources.target_env, FSDP2_LAUNCHER, TEMPLATE_PATH]
+        if args.allocation:
+            protected.append(args.allocation)
         if any(overlaps(docker_root, path.resolve()) for path in protected):
             raise ValueError(f"stage overlaps an immutable input: {docker_root}")
         if any(overlaps(destination, path.resolve()) for path in [*protected, docker_root]):
@@ -823,6 +914,7 @@ def main(argv: list[str] | None = None) -> int:
             sources=sources,
             window=window,
             approved_config=args.config,
+            devices=devices, minimum=minimum, uuids=uuids,
         )
         destination.parent.mkdir(parents=True, exist_ok=True)
         text = yaml.safe_dump(task, sort_keys=False)

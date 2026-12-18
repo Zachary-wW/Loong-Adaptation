@@ -149,7 +149,7 @@ def validate(value):
     task_fields = ("schema_version", "task_id", "model", "scope", "evidence_kind", "base_paths",
                    "transplant_path", "landing_dir", "write_paths", "base_env", "target_env",
                    "assets", "base_launch", "target_launch", "training", "metrics", "comparison", "budget")
-    fields(value, "task", task_fields)
+    fields(value, "task", task_fields, ("placement",))
     task = copy.deepcopy(value)
     require(isinstance(task["task_id"], str) and
             re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}", task["task_id"]), "invalid task_id")
@@ -165,6 +165,9 @@ def validate(value):
     require(isinstance(task["write_paths"], list) and task["write_paths"], "write_paths must not be empty")
     for i, item in enumerate(task["write_paths"]):
         text(item, f"write_paths[{i}]")
+    if "placement" in task:
+        from task.placement import validate_plan
+        validate_plan(task)
     for key in ("base_env", "target_env"):
         env = task[key]
         fields(env, key, ("python", "python_version", "version", "manifest"))
@@ -178,7 +181,7 @@ def validate(value):
     for key, item in task["assets"].items():
         binding(item, f"assets.{key}")
     launch = task["base_launch"]
-    fields(launch, "base_launch", ("entrypoint", "cwd", "args", "env", "timeout_seconds", "artifacts"))
+    fields(launch, "base_launch", ("entrypoint", "cwd", "args", "env", "timeout_seconds", "artifacts"), ("gpu_uuids",))
     for key in ("entrypoint", "cwd"):
         text(launch[key], f"base_launch.{key}")
     require(isinstance(launch["args"], list), "base_launch.args must be an argument array")
@@ -239,6 +242,12 @@ def validate_budget(task):
     fields(budget, "budget", ("gpus", "max_base_runs", "max_gpu_hours", "max_wall_seconds", "max_repair_rounds"),
            ("min_free_memory_mib",))
     integer(budget["gpus"], "budget.gpus")
+    launch = task["base_launch"]
+    if "gpu_uuids" in launch:
+        ids = launch["gpu_uuids"]
+        require(isinstance(ids, list) and len(ids) == budget["gpus"] > 0 and
+                all(isinstance(uid, str) and uid.startswith("GPU-") for uid in ids)
+                and len(set(ids)) == len(ids), "base_launch.gpu_uuids must identify each GPU once")
     if budget["gpus"] or "min_free_memory_mib" in budget:
         integer(budget.get("min_free_memory_mib"), "budget.min_free_memory_mib", 1 if budget["gpus"] else 0)
     integer(budget["max_base_runs"], "budget.max_base_runs", repetitions)

@@ -1,5 +1,5 @@
 // CPU repro only. Preload in the actual runner. No test hooks in the production entry.
-import { readFileSync, appendFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, readFileSync, appendFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -43,9 +43,27 @@ async function draft(spec, ctx) {
     if (stage === 'adaptation') {
       recipe.builder = 'native';
       recipe.sampler = 'stride';
-      if (ctx.record.nodes[spec.id].visits > 1 && handoff.checks.data?.status !== 'FAIL') {
+      if (scenario.startsWith('placement')) {
+        const misplaced = join(ctx.cwd, 'data', 'wrong.py');
+        if (scenario !== 'placement-budget') delete recipe.delta;
+        if (ctx.record.nodes[spec.id].visits === 1) {
+          mkdirSync(join(ctx.cwd, 'data'), { recursive: true });
+          const initial = scenario === 'placement-precision' ? join(ctx.cwd, 'model', 'implementation.py') : misplaced;
+          writeFileSync(initial, 'class ExtraPolicy: pass\n');
+          if (scenario === 'placement-unauthorized') writeFileSync(join(ctx.cwd, 'outside.py'), 'pass');
+        } else {
+          if (handoff.placement?.signal !== 'misplaced_model' || handoff.placement.path !== 'data/wrong.py'
+              || handoff.placement.line !== 1 || Object.keys(handoff.checks).length || handoff.repairs_remaining !== 0
+              || handoff.candidate_id !== 'c-' + handoff.snapshot_digest || handoff.candidate_digest !== undefined) {
+            return { ok: false, error: 'incorrect placement handoff' };
+          }
+          if (scenario !== 'placement-repeat') renameSync(misplaced, join(ctx.cwd, 'model', 'implementation.py'));
+        }
+      } else if (ctx.record.nodes[spec.id].visits > 1 && handoff.checks.data?.status !== 'FAIL') {
         return { ok: false, error: 'missing Data FAIL in adaptation handoff' };
       }
+    } else if (scenario === 'placement-precision' && ctx.record.nodes[spec.id].visits === 1) {
+      renameSync(join(ctx.cwd, 'model', 'implementation.py'), join(ctx.cwd, 'data', 'wrong.py'));
     } else if (scenario === 'data-regression') {
       delete recipe.delta;
       if (ctx.record.nodes[spec.id].visits === 1) recipe.builder = 'fallback';

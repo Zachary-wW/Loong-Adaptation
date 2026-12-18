@@ -30,7 +30,7 @@ INPUT_FIELDS = {
     "model", "base_paths", "transplant_path", "ckpt", "datasets", "tokenizer",
     "base_env", "target_env", "landing_dir", "scope", "gpu_count", "gpus",
     "agent_model", "training_config", "config", "training", "budget", "write_paths",
-    "task_id", "evidence_kind",
+    "task_id", "evidence_kind", "placement",
 }
 SUPPORTED_SCOPES = {"train", "training"}
 CONFIG_SUFFIXES = {".yaml", ".yml", ".json", ".toml"}
@@ -376,9 +376,14 @@ def inspect(input_path: Path, output: Path):
             "training_config": value.get("training_config", value.get("config")),
             "landing_dir": value.get("landing_dir"),
             "write_paths": value.get("write_paths"),
+            "placement": value.get("placement"),
         },
     }
 
+    writes = value.get("write_paths")
+    if not isinstance(writes, list) or not writes or not all(isinstance(p, str) and p.strip() for p in writes):
+        questions.append(_question("missing_write_paths", "write_paths", True,
+                                   "Provide the authorized TARGET paths in the owner input and repeat inspection."))
     if value.get("model") is None:
         questions.append(_question("missing_model", "model", True, "Provide the model identity."))
     else:

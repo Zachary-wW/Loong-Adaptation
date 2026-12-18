@@ -156,7 +156,7 @@ class StageBindingTests(unittest.TestCase):
         (self.docker / "configs/native_a2d_one_step").mkdir(parents=True)
         (self.docker / "configs/native_a2d_one_step/config.json").write_text(json.dumps({
             "train": {
-                "max_steps": 1, "mixed_precision": "no",
+                "max_steps": 1, "mixed_precision": "no", "seed": 6666,
                 "gradient_accumulation_steps": 1,
             },
             "launch": {"gpu_ids": [0]},
@@ -194,6 +194,10 @@ class StageBindingTests(unittest.TestCase):
         self.output = self.root / "bound-task.yaml"
         self.target = self.root / "LoongForge"
         self.target.mkdir()
+        for package in ("loongforge/models/embodied", "loongforge/data/embodied", "configs/models", "examples"):
+            (self.target / package / "peer").mkdir(parents=True)
+        (self.target / "loongforge/models/embodied/registry.py").touch()
+        (self.target / "loongforge/models/catalog.py").write_text("models = {}\\n")
         self.input_task = self.root / "owner-task.yaml"
         self.write_task_input()
         self.write_sample_plan()
@@ -218,7 +222,7 @@ class StageBindingTests(unittest.TestCase):
                 for name in ("giga-brain-0", "giga-train", "giga-datasets", "giga-models")
             ],
             "transplant_path": str(self.target),
-            "landing_dir": "loongforge/embodied",
+            "landing_dir": "loongforge/models/embodied/giga_brain07",
             "scope": "all",
             "base_env": str(self.docker / "envs/base/bin/python"),
             "target_env": str(self.docker / "envs/target/bin/python"),
@@ -241,6 +245,7 @@ class StageBindingTests(unittest.TestCase):
             [
                 sys.executable,
                 str(STAGE),
+                *([] if "--allocation" in extra else ["--devices", "3", "--min-free-memory-mib", "4096"]),
                 "--config", str(self.docker / "configs/native_a2d_one_step/config.json"),
                 "--steps", "1", "--base-repetitions", "2", "--target-repetitions", "1",
                 "--docker-root", str(self.root / ("stage-" + (output or self.output).name)),
@@ -344,6 +349,61 @@ cuda = SimpleNamespace(is_available=lambda: False)
         self.assertEqual(self.bind_window(config, stage).returncode, 2)
         self.assertFalse(stage.exists())
         self.assertFalse(destination.exists())
+
+    def prepare_native(self, output, *, launch=None):
+        config, _ = self.setup_window()
+        value = json.loads(config.read_text())
+        value["optimizers"]["betas"] = tuple(value["optimizers"]["betas"][1:])
+        value["launch"].update(launch or {})
+        value["dataloaders"]["train"]["transform"]["image_cfg"] = {"enable_image_aug": True}
+        value["dataloaders"]["train"].update(num_workers=4, persistent_workers=True, prefetch_factor=2)
+        source = self.artifacts / "giga-brain-0/configs/giga_brain_0_07_a2d_finetune.py"
+        source.write_text("import os\nconfig = " + repr(value))
+        return subprocess.run([sys.executable, "-B", str(STAGE.with_name("prepare_config.py")),
+                               "--task", str(self.input_task), "--output", str(output), "--steps", "3"],
+                              cwd=ROOT, capture_output=True, text=True, timeout=30)
+
+    def test_reference_through_precision_plan_to_bound_task(self):
+        dest = self.root / "plans"
+        result = self.prepare_native(dest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        approved = dest / "precision.json"
+        loader = json.loads((dest / "performance.json").read_text())["dataloaders"]["train"]
+        self.assertEqual((loader["num_workers"], loader["prefetch_factor"]), (4, 2))
+        self.assertIsNone(json.loads(approved.read_text())["dataloaders"]["train"]["prefetch_factor"])
+        self.assertIn("dataloaders.train.prefetch_factor", {
+            row["field"] for row in json.loads((dest / "audit.json").read_text())["changes"]["precision"]})
+        result = self.collect_plan(approved)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.bind_window(approved, self.root / "stage")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        task = yaml.safe_load(self.output.read_text())
+        self.assertEqual(task["training"]["sample_ids_by_rank"], {"0": ["7", "11", "7"]})
+        self.assertEqual(task["placement"]["paths"][task["landing_dir"]], "model")
+        self.assertEqual(task["assets"]["approved_config"]["path"], str(approved))
+
+    def test_invalid_launcher_does_not_publish_plans(self):
+        dest = self.root / "plans"
+        result = self.prepare_native(dest, launch={"distributed_type": "FSDP", "fsdp_config": {"fsdp_version": 1}})
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("fsdp_version", result.stderr)
+        self.assertFalse(dest.exists())
+
+    def test_direct_json_cannot_override_training_semantics(self):
+        config, stage = self.setup_window()
+        raw = json.loads(config.read_text())
+        for section, name, value in [
+            ("launch", "distributed_type", "DEEPSPEED"), ("launch", "num_machines", 2),
+            ("launch", "num_processes", 2), ("train", "activation_checkpointing", "false"),
+            ("train", "activation_checkpointing", True), ("train", "world_size", True),
+        ]:
+            with self.subTest(field=name, value=value):
+                self.sample_plan = self.root / f"bad-{name}-{value}.json"
+                config.write_text(json.dumps({**raw, section: {**raw[section], name: value}}))
+                result = self.collect_plan(config)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertFalse(self.sample_plan.exists())
+                self.assertFalse(stage.exists())
 
     def test_native_plan_bind_and_cpu_fixture_round_trip(self) -> None:
         config, stage = self.setup_window()
@@ -507,7 +567,7 @@ cuda = SimpleNamespace(is_available=lambda: False)
         import runpy
 
         args = [str(collector), "--config", task["assets"]["config"]["path"]]
-        with patch.object(sys, "argv", [str(launcher), *args]), patch("os.execv") as execv, \
+        with patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "3"}), patch.object(sys, "argv", [str(launcher), *args]), patch("os.execv") as execv, \
                 patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as compile_probe:
             with self.assertRaises(SystemExit):
                 runpy.run_path(str(launcher), run_name="__main__")
@@ -515,7 +575,7 @@ cuda = SimpleNamespace(is_available=lambda: False)
         executable, command = execv.call_args.args
         self.assertEqual(executable, sys.executable)
         self.assertEqual(command[3:6], ["-m", "accelerate.commands.launch", "--use_fsdp"])
-        for flag, value in (("--fsdp_version", "2"), ("--num_processes", "1"), ("--gpu_ids", "0")):
+        for flag, value in (("--fsdp_version", "2"), ("--num_processes", "1"), ("--gpu_ids", "3")):
             self.assertEqual(command[command.index(flag) + 1], value)
         self.assertEqual(command[-len(args):], args)
         self.assertIn("/usr/sbin", launch["env"]["PATH"].split(os.pathsep))
@@ -532,10 +592,59 @@ cuda = SimpleNamespace(is_available=lambda: False)
 
         launcher = STAGE.with_name("launch_fsdp2.py")
         main = runpy.run_path(str(launcher))["main"]
-        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1)), \
+        with patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "3"}), patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1)), \
                 patch("os.execv") as execv:
             self.assertEqual(main(["collector.py"]), 2)
         execv.assert_not_called()
+
+    def test_discovery_record_must_be_consistent_before_staging(self):
+        allocation = self.root / "allocation.json"
+        valid = {"status": "available", "devices": [2], "uuids": ["GPU-primary"], "samples": 3,
+                 "min_free_memory_mib": 19000, "observed_free_mib": [20000]}
+        for changes in ({"status": "idle_only"}, {"samples": 1}, {"observed_free_mib": []},
+                        {"observed_free_mib": [18999]}, {"uuids": ["GPU-"]},
+                        {"peak_mib": 19000, "margin_mib": 500}):
+            with self.subTest(changes=changes):
+                allocation.write_text(json.dumps({**valid, **changes}))
+                result = self.run_task_cli("--allocation", str(allocation))
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertFalse(self.output.exists())
+                self.assertFalse((self.root / ("stage-" + self.output.name)).exists())
+
+    def test_bind_noncontiguous_allocation_and_native_hyperparameters(self):
+        path = self.docker / "configs/native_a2d_one_step/config.json"
+        config = json.loads(path.read_text())
+        config["launch"]["gpu_ids"] = [0, 1]
+        config["train"]["seed"] = 71
+        config["dataloaders"]["train"]["batch_size_per_gpu"] = 2
+        config["optimizers"]["lr"] = 0.00015
+        config["schedulers"]["decay_steps"] = 800
+        path.write_text(json.dumps(config))
+        self.write_sample_plan()
+        plan = json.loads(self.sample_plan.read_text())
+        allocation = self.root / "allocation.json"
+        allocation.write_text(json.dumps({"status": "available", "devices": [6, 2],
+            "uuids": ["GPU-primary", "GPU-secondary"], "min_free_memory_mib": 19000,
+            "samples": 3, "observed_free_mib": [24000, 20000]}))
+        result = self.run_task_cli("--allocation", str(allocation))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("every allocated rank", result.stderr)
+        plan["sample_ids_by_rank"] = {"0": ["a", "b"], "1": ["c", "d"]}
+        self.sample_plan.write_text(json.dumps(plan))
+        result = self.run_task_cli("--allocation", str(allocation))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        task = yaml.safe_load(self.output.read_text())
+        self.assertEqual(task["training"]["world_size"], 2)
+        self.assertEqual(task["training"]["micro_batch_size"], 2)
+        self.assertEqual(task["training"]["seed"], 71)
+        self.assertEqual(task["training"]["optimizer"]["config"]["lr"], 0.00015)
+        self.assertEqual(task["training"]["scheduler"]["config"]["decay_steps"], 800)
+        self.assertEqual(task["base_launch"]["env"]["CUDA_VISIBLE_DEVICES"], "6,2")
+        self.assertEqual(task["base_launch"]["gpu_uuids"], ["GPU-primary", "GPU-secondary"])
+        self.assertEqual(task["budget"]["min_free_memory_mib"], 19000)
+        self.assertEqual(task["base_launch"]["timeout_seconds"], 1800)
+        self.assertEqual(json.loads(Path(task["assets"]["config"]["path"]).read_text())["launch"]["gpu_ids"], [6, 2])
+        self.assertEqual(json.loads(path.read_text())["launch"]["gpu_ids"], [0, 1])
 
     def test_missing_probe_fails_closed(self) -> None:
         self.probe.unlink()
@@ -596,7 +705,7 @@ cuda = SimpleNamespace(is_available=lambda: False)
         task_path = self.output
         fake_smi = self.root / "bin/nvidia-smi"
         fake_smi.parent.mkdir()
-        fake_smi.write_text("#!/bin/dash\nprintf '0,GPU-stage-test\\n'\n")
+        fake_smi.write_text("#!/bin/dash\nprintf '3,GPU-stage-test\\n'\n")
         fake_smi.chmod(0o755)
         from task import TaskError
         from task.preflight import preflight
@@ -658,7 +767,7 @@ cuda = SimpleNamespace(is_available=lambda: False)
         )
         fake_smi = self.root / "owner-bin/nvidia-smi"
         fake_smi.parent.mkdir()
-        fake_smi.write_text("#!/bin/dash\nprintf '0,GPU-owner-test\\n'\n")
+        fake_smi.write_text("#!/bin/dash\nprintf '3,GPU-owner-test\\n'\n")
         fake_smi.chmod(0o755)
         from task.preflight import preflight
         from task.schema import load
@@ -731,12 +840,27 @@ cuda = SimpleNamespace(is_available=lambda: False)
         finally:
             config_path.write_text(original)
 
+    def test_reject_wrong_landing_or_broad_shared_write(self):
+        for field, value in [("landing_dir", "loongforge/data/embodied/giga_brain07"),
+                             ("extra_write_paths", ["loongforge/models"])]:
+            owner = self.task_input_value()
+            owner[field] = value
+            self.input_task.write_text(yaml.safe_dump(owner))
+            result = self.run_task_cli()
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(field, result.stderr)
+            self.assertFalse(self.output.exists())
+
     def test_owner_can_bind_additional_recipe_paths(self):
         self.input_task.write_text(self.input_task.read_text() +
                                    "extra_write_paths: [examples/giga_brain07]\n")
         result = self.run_task_cli()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         task = yaml.safe_load(self.output.read_text())
+        self.assertEqual(task["placement"]["reference_packages"], ["peer"])
+        self.assertEqual(task["placement"]["paths"], {
+            task["landing_dir"]: "model", "examples/giga_brain07": "example", "WORK_LOG.md": "log",
+        })
         self.assertEqual(task["write_paths"],
                          [task["landing_dir"], "examples/giga_brain07", "WORK_LOG.md"])
 

@@ -273,6 +273,7 @@ class FormulationTest(unittest.TestCase):
         self.assertEqual(inspection["status"], "NEEDS_INPUT")
         ids = {item["id"] for item in inspection["questions"]}
         self.assertIn("missing_base_paths", ids)
+        self.assertIn("missing_write_paths", ids)
         self.assertIn("missing_transplant_path", ids)
         self.assertIn("missing_ckpt", ids)
         self.assertIn("missing_datasets", ids)
@@ -350,6 +351,31 @@ class FormulationTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         task = load_task(output / "task.yaml")
         self.assertEqual(task["base_launch"]["entrypoint"], str(other))
+
+    def test_analysis_cannot_expand_drop_or_duplicate_owner_write_paths(self):
+        self.inspect()
+        path = self.analysis()
+        value = yaml.safe_load(path.read_text())
+        for writes in (["model", "WORK_LOG.md", "src"], ["model"], ["model", "model", "WORK_LOG.md"]):
+            with self.subTest(writes=writes):
+                value["task"]["write_paths"] = writes
+                path.write_text(yaml.safe_dump(value))
+                result, output = self.formulate(path, expected=2)
+                self.assertIn("exactly match", result.stderr)
+                self.assertFalse(output.exists())
+
+    def test_owner_plan_is_preserved_and_cannot_be_changed_via_inspection(self):
+        owner = yaml.safe_load(self.input.read_text())
+        owner["placement"] = {"model_key": "fixture", "paths": {"model": "model", "WORK_LOG.md": "log"}}
+        self.input.write_text(yaml.safe_dump(owner))
+        _, inspected = self.inspect()
+        path = self.analysis()
+        _, output = self.formulate(path)
+        self.assertEqual(load_task(output / "task.yaml")["placement"], owner["placement"])
+        inspected["owner_inputs"]["placement"] = None
+        (self.inspection / "inspection.json").write_text(json.dumps(inspected))
+        result, _ = self.formulate(path, output=self.root / "tampered", expected=2)
+        self.assertIn("differs from the owner input", result.stderr)
 
     def test_formulate_never_overwrites_a_previous_result(self):
         self.inspect()

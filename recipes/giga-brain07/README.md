@@ -2,7 +2,28 @@
 
 本手册说明如何在一个已经准备好的 Docker 或训练环境中准备 GigaBrain 0.7 的 CPU 样本计划、Preflight 和正式 TARGET 证据。示例路径通过环境变量提供；资产、GPU 和预算由案例环境负责。
 
-本配方生成单卡、单 rank 的训练任务。按 [BASE 指南](BASE.md)绑定批准的训练步数和 BASE、TARGET 重复次数。历史 8 卡任务的来源、采集局限和回放结果见[验证指南](../../docs/validation.md#验证-gigabrain-历史结果)。
+本配方按参考训练配置准备单机单卡或多卡任务。每卡 batch、训练步数、seed、优化器和学习率调度参数从已核对的配置读取。设备由[通用资源探测](../../task/README.md#discover-idle-gpus)或外部调度结果提供。按 [BASE 指南](BASE.md)绑定批准的训练步数和 BASE、TARGET 重复次数。历史 8 卡任务的来源、采集局限和回放结果见[验证指南](../../docs/validation.md#验证-gigabrain-历史结果)。
+
+## 检查适配代码位置
+
+先用已移除本次适配的目标源码查看框架目录和同类实现。命令只读，不需要 GPU。
+
+```sh
+python3 -B recipes/giga-brain07/framework_layout.py --target "$root/LoongForge"
+```
+
+`reference_packages` 列出同时具有模型、数据、配置和示例目录的同类实现。`paths` 列出配方识别的备选路径。绑定器只取所有者提供的 `landing_dir`、`extra_write_paths` 和配方约定的 `WORK_LOG.md`。主目录必须精确到模型包，无法识别的额外路径需要先审查配方。新任务会把职责写入 `task.yaml` 的 `placement`。
+
+| 用途 | 拆分布局下的路径 |
+| --- | --- |
+| 模型和策略 | `loongforge/models/embodied/giga_brain07/` |
+| 数据集、采样器和数据变换 | `loongforge/data/embodied/giga_brain07/` |
+| 模型配置 | `configs/models/giga_brain07/` |
+| 启动示例 | `examples/giga_brain07/` |
+| 模型与数据注册 | 按需单独授权 `loongforge/models/catalog.py` 和 `loongforge/data/embodied/registry.py` |
+| 公共代码 | 仅明确授权的共享文件，保留原有类清单，禁止新增本模型的条件分支 |
+
+准备好候选后按[静态检查说明](../../task/README.md#placement-checks)自检。静态检查不能判断所有实现是否复用了框架能力，最终还需审查实际注册、构建和训练路径。
 
 ## 运行 CPU 测试
 
@@ -10,7 +31,7 @@
 
 ```sh
 set -e
-for test_file in test_giga07_sample_plan.py test_native_giga07.py test_stage_binding.py test_target_collector.py; do
+for test_file in test_prepare_config.py test_giga07_sample_plan.py test_native_giga07.py test_stage_binding.py test_target_collector.py; do
   env -u BASH_ENV -u ENV CUDA_VISIBLE_DEVICES= PYTHONNOUSERSITE=1 \
     python3 -B -m unittest discover -s recipes/giga-brain07/tests -p "$test_file" -q
 done
@@ -53,13 +74,17 @@ EOF
 printf 'RUN=%s\n' "$run"
 ```
 
-`owner-input.yaml` 需要十个基础字段，可选的 `extra_write_paths` 只填写本次获准修改的额外相对路径。绑定器保留落点和 WORK_LOG.md。涉及公共注册表、训练器或调度器的修改需提前明确写入范围。旧布局继续使用 `landing_dir: loongforge/embodied`。
+`owner-input.yaml` 需要十个基础字段，可选的 `extra_write_paths` 只填写本次获准修改的额外相对路径。绑定器保留落点和 WORK_LOG.md。涉及公共注册表、训练器或调度器的修改需提前明确写入范围。旧布局先检查注册文件和实际目录，主目录需精确到 `loongforge/embodied/model/giga_brain07`。
 
 在 LoongForge `66fbd523` 布局上，采集器按 `models/embodied/registry.py` 选择引擎，检查注册适配器、策略符号和原生采样器，通过 torchrun 调用 `loongforge/train.py`。CPU 检查不加载策略权重。候选仍需按下文输出逐 rank 训练观测，原版示例脚本不提供本仓库的验收证据。`scope: all` 是这份输入的约定，绑定器会生成 `scope: train` 的任务。[任务模板](task.template.yaml)展示生成结果的结构。
 
 接下来按 [BASE 绑定步骤](BASE.md#get-the-owner-inputs)运行采样和绑定命令，完成后回到下方预检。两个命令都会使用当前格式，无需指定版本。已有脚本仍可传 `--schema-version 2`。旧单步脚本需要补齐所有者输入、批准配置、步数和重复次数，并在新目录重新采样。
 
-采集成功会打印 `SAMPLE_PLAN_WRITTEN`，并在 `sample-plan.json` 保存 rank `0` 的实际样本 ID。绑定成功会打印 `BOUND_TASK_WRITTEN`，并把 probe、配置、FAST 和归一化统计写到按内容寻址的暂存目录。任一步退出非零就停止。保留错误日志，不用猜测的样本 ID 或占位配置继续。
+从参考脚本生成方案时，先按 [BASE 指南](BASE.md) 核对显式导出的环境变量。指定 `--world-size` 会同步更新原配置已声明的进程数和卡数。若原始配置互相矛盾、FSDP 参数与启动器不一致，或 sampler 使用了与训练不同的 seed，先解决差异再继续。外部提供的精度 JSON 也要经过同样的检查。
+
+使用 `--allocation` 时保留资源探测的完整输出。绑定器会核对采样次数、卡号、UUID、每张卡观测到的最低空闲显存和阈值。手工预分配的设备使用 `--devices` 和 `--min-free-memory-mib`。历史预演生成的 `task.yaml` 仅用于复核，不能替代本轮绑定。
+
+采集成功会打印 `SAMPLE_PLAN_WRITTEN`，并在 `sample-plan.json` 按 rank 保存原生 CPU 加载器产生的样本 ID，正式训练逐批核对。绑定成功会打印 `BOUND_TASK_WRITTEN`，并把 probe、配置、FAST 和归一化统计写到按内容寻址的暂存目录。任一步退出非零就停止。保留错误日志，不用猜测的样本 ID 或占位配置继续。
 
 ## 检查已绑定的任务
 
@@ -112,7 +137,7 @@ Docker 同步树 `4a96eec82077019d4e4791abd738392622e33a99` 上，原生参考�
 
 ## 正式验收
 
-- 先确认窗口和采集次数。建议 5 个实际 optimizer 更新、每个 freeze 1 次 BASE、每候选 1 次 TARGET，目前不是固定值。对齐真实样本、初始权重、seed、精度、batch、optimizer、Scheduler 和采样时机。LoongForge 使用实际可用的 `giga_brain07` 注册与 `FinetuneTrainer`，核对 checkout 和生效配置。
+- 先确认窗口和采集次数。先核对参考启动脚本及其覆盖项，缩短训练窗口时保留原始调度参数，单独记录每项差异。对齐真实样本、初始权重、seed、精度、batch、optimizer、Scheduler 和采样时机。LoongForge 使用实际可用的 `giga_brain07` 注册与 `FinetuneTrainer`，核对 checkout 和生效配置。
 - 同一训练口径下，每个必选 `(step, rank)` 的未舍入 `total_loss` 要满足 `abs(target_total_loss - base_total_loss) < 0.01`。等于 `0.01` 不通过。BASE 与 TARGET 都必须覆盖契约中的全部 step 和 rank，重复行或缺失行均不通过。`metrics.jsonl` 的每行使用 `{"step": ..., "rank": ..., "metrics": {"total_loss": ...}}`。LR 和梯度范数只用于排障，不要求逐位相同或重复 BASE。
 - 经授权后才真跑。用实际训练环境完成 CUDA 工具链预检，并保存每次启动前的 GPU UUID、显存、利用率、计算进程及作业记录。非零已用显存不单独阻塞，仍检查可用显存和计算占用。`allocated_gpu_hours` 是 GPU 数乘进程墙钟时间，不是 GPU 忙碌时间。
 - 正例发布后先运行 `verify`。在隔离任务和产物副本上修改一项实际绑定的输入，核对 `verify` 退出 `2` 并报告 `immutable input changed`。不要改共享资产或正例目录；需要额外训练时先核对批准的预算。保留本次冻结与负例检查的独立日志。

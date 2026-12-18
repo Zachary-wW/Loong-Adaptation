@@ -210,6 +210,19 @@ class NativeGiga07Tests(unittest.TestCase):
         with self.assertRaisesRegex(CaptureError, "initial lr"):
             bad.attach(trainer)
 
+    def test_large_batch_checks_every_identity_at_backward(self):
+        capture = self.capture()
+        capture.training.update(micro_batch_size=2, sample_ids_by_rank={"0": ["1", "2", "3", "4"]})
+        trainer = SimpleNamespace(cur_step=1)
+        capture.record_batch({"index": [1, 2]})
+        first = capture._backward_record(trainer, RawLoss(0.2))
+        capture.records.append(first)
+        trainer.cur_step += 1
+        capture.record_batch({"index": [3, 5]})
+        self.assertEqual([row["ordinal"] for row in capture.sample_events], [1, 2, 3, 4])
+        with self.assertRaisesRegex(CaptureError, "differs from frozen plan"):
+            capture._backward_record(trainer, RawLoss(0.1))
+
     def test_rejects_multiple_samples_per_step(self):
         with self.assertRaisesRegex(CaptureError, "one sample identity"):
             self.capture().record_batch({"index": [1, 2]})

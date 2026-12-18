@@ -107,6 +107,9 @@ def load_binding(path: Path, *, frozen: Path, contract: dict) -> TargetBinding:
     candidate_fingerprint = _sha256(candidate["sha256"], "TARGET binding candidate.sha256")
     require(fingerprint(candidate_path) == candidate_fingerprint,
             "TARGET binding candidate fingerprint does not match the snapshot")
+    if "placement" in contract:
+        from task.placement import verify
+        verify(candidate_path, contract)
     candidate_id = _identifier(document["candidate_id"], "TARGET binding candidate_id")
 
     collector = document["collector"]

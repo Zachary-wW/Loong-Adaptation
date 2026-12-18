@@ -34,7 +34,7 @@
 
 [![历史训练的逐步逐卡 Loss 绝对差，每根条的满刻度为 0.01](docs/assets/gigabrain-loss.svg)](docs/cases/gigabrain-07.md)
 
-[阅读完整案例](docs/cases/gigabrain-07.md) · [查看单卡配方](recipes/giga-brain07/README.md) · [了解历史证据的限制](docs/validation.md#验证-gigabrain-历史结果)
+[阅读完整案例](docs/cases/gigabrain-07.md) · [查看训练配方](recipes/giga-brain07/README.md) · [了解历史证据的限制](docs/validation.md#验证-gigabrain-历史结果)
 
 > 历史 Judge 验收通过。归档缺少完整快照和部分冻结输入，回放交付为 `BLOCKED`，当前验收为 `NOT_PROVEN`。三步日志只用于观察耗时和吞吐，无法判断稳态性能或模型效果。
 
@@ -110,7 +110,13 @@ delivery/
 python3 -m scripts.rsi demo --output runs/rsi-demo
 python3 -m scripts.rsi verify runs/rsi-demo
 cat runs/rsi-demo/report.md
+
+# 在临时目录注入六类代码落点错误，用真实静态检查器生成案例
+python3 -m scripts.rsi demo --placement --output runs/rsi-placement
+python3 -m scripts.rsi verify runs/rsi-placement
 ```
+
+受管任务声明 `placement` 后，每次适配和精度调整都先检查代码落点。发现模型放错目录等可修复问题时，Agent 会收到文件位置和原因，在原预算内回到适配阶段。检查通过后才进入训练验证。越权写入直接阻断。
 
 这里比较的是首项排查建议与复核标注的一致性。真实 Agent 的修复率和 GPU 训练结果需要单独验证。[如何采集案例、继续迭代与绑定建议](scripts/rsi/README.md)
 

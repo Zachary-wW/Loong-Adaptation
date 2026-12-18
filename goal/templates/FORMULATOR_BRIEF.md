@@ -36,6 +36,9 @@ The analysis envelope uses `schema_version: "1"`. Its nested `task` uses
 
 - Inspected `base_paths`, `transplant_path`, checkpoint, datasets, tokenizer,
   and interpreter paths are immutable facts. Do not replace them.
+- Preserve all owner-provided `write_paths` exactly. List missing paths with
+  reasons for owner review and a fresh inspection. Only the original input
+  may specify `placement`. The formulator copies this plan into the task.
 - Add the reviewed environment provenance and manifest bindings.
 - Add the exact `base_launch`, `target_launch`, training semantics, metrics,
   comparison, and budget.

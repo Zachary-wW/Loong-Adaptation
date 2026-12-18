@@ -7,15 +7,15 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from judge.bindings import subdir
+from judge.bindings import snapshot_digest, subdir
 from judge.model import Attempt, Status, VERDICTS
 from judge.receipts import Slot, active
-from task import TaskError
+from task import TaskError, freeze
 from task.runner import decode_json
 from task.schema import canonical, digest, fields, integer
 
-from goal.workflow.candidate import capture, inventory, snapshot_manifest
-from goal.workflow.guidance import HINTS, event
+from goal.workflow.candidate import DraftViolation, capture, inventory, snapshot_manifest
+from goal.workflow.guidance import HINTS, event, placement_event
 from goal.workflow.io import Blocked, Clawo, ident, read, require, safe, save, sha
 from goal.workflow.runtime import receipt, record, runtime, set_attempt
 from goal.workflow.spec import FINAL, gate_checks
@@ -152,9 +152,17 @@ class Attempts:
         previous = captured.get(visit)
         with record(self.directory, self.b) as current:
             if previous == current["current_candidate"]["candidate_id"]:
-                return
+                return current["current_candidate"]["snapshot_digest"]
+            frozen = Path(self.b["frozen"])
+            if "placement_digest" in self.b:
+                require(sha((frozen / "freeze.json").read_bytes()) == current["freeze_digest"],
+                        "protected freeze digest mismatch")
+            contract = read(frozen / "task.yaml")
+            require(self.b["write_paths"] == contract["write_paths"],
+                    "workflow write paths differ from frozen authorization")
             candidate = capture(Path(self.b["cwd"]), self.directory / "snapshots",
-                                self.b["workspace_baseline"], self.b["write_paths"])
+                                self.b["workspace_baseline"], contract["write_paths"],
+                                contract=contract)
             require(previous in (None, candidate["candidate_id"]),
                     "candidate changed during a Gate visit")
             captured[visit] = candidate["candidate_id"]
@@ -163,9 +171,78 @@ class Attempts:
                 current.update(current_candidate=candidate, attempts={})
                 current.pop("target", None)
                 save(self.directory / "run.json", current)
-                if "run_binding_digest" in self.b:
-                    self.b.pop("run_binding_digest")
-                    save(self.directory / "binding.json", self.b)
+                self.b.pop("run_binding_digest", None)
+        if "run_binding_digest" not in self.b:
+            # A placement verifier exits before the Judge verifier starts.
+            # Local runs need the new binding at that boundary. TARGET binds
+            # later, after the scheduler has produced evidence.
+            if self.targets is None:
+                with runtime(self.directory, self.b) as (current, _):
+                    self.b["run_binding_digest"] = current.identity.run_binding_digest
+            save(self.directory / "binding.json", self.b)
+        return candidate["snapshot_digest"]
+
+    def _placement(self, run, node):
+        evidence = self._evidence_id(node, run["nodes"][node])
+        checks = self.state.setdefault("placement_checks", {})
+        try:
+            freeze.verify(Path(self.b["frozen"]), check_inputs=False)
+            result = {"status": "PASS", "draft_digest": self._capture_draft(run, node)}
+        except DraftViolation as exc:
+            result = {"status": "FAIL", **exc.diagnostic}
+        except (Blocked, TaskError) as exc:
+            checks[evidence] = {"status": "BLOCKED", "reason": str(exc)}
+            self.persist()
+            raise
+        require(checks.get(evidence, result) == result, "conflicting placement evidence")
+        checks[evidence] = result
+        self.persist()
+        print(canonical(result).decode(), end="", flush=True)
+        return int(result["status"] != "PASS")
+
+    def _placement_result(self, run, node, passed):
+        evidence, bundle = self._bundle(run, node, ["placement"], passed)
+        command, = bundle["results"]
+        result = self.state.get("placement_checks", {}).get(evidence, {})
+        require(command.get("required") is True and command.get("type") == "command"
+                and command.get("passed") is passed and result.get("status") == ("PASS" if passed else "FAIL"),
+                "missing or inconsistent placement evidence")
+        if not passed:
+            require(not command.get("timedOut") and command.get("tail") == canonical(result).decode().rstrip(),
+                    "placement failure differs from the verifier output")
+        links = self.state.setdefault("placement_links", {})
+        link = digest({"diagnostic": result, "bundle": bundle})
+        require(links.get(evidence, link) == link, "placement evidence changed")
+        if evidence not in links:
+            links[evidence] = link
+            self.persist()
+        return evidence, result
+
+    def _repair_placement(self, run, node):
+        evidence, issue = self._placement_result(run, node, False)
+        actions = self.state["actions"]
+        require(actions.get(evidence, "repair-placement") == "repair-placement", "conflicting placement repair")
+        if evidence not in actions and len(actions) >= self.b["repair_limit"]:
+            return 1
+        require(digest(snapshot_manifest(inventory(Path(self.b["cwd"])))) == issue["draft_digest"],
+                "draft changed after placement failure")
+        with record(self.directory, self.b) as current:
+            candidate = current["current_candidate"]
+            snapshot = subdir(self.directory, "snapshots", ident(candidate["candidate_id"]))
+            require(candidate["candidate_id"] == "c-" + candidate["snapshot_digest"]
+                    and snapshot_digest(snapshot) == candidate["snapshot_digest"],
+                    "previous snapshot changed before placement repair")
+            actions[evidence] = "repair-placement"
+            self.persist()
+            observation = placement_event(self.b, evidence, issue) if "rsi_policy" in self.b else None
+            save(self.directory / "handoff.json", {
+                **self._guidance(observation), "stage": "adaptation", "run_id": self.b["run_id"],
+                "candidate_id": candidate["candidate_id"], "snapshot_digest": candidate["snapshot_digest"],
+                "workspace": self.b["cwd"], "frozen": self.b["frozen"], "deadline": self.b["deadline"],
+                "repairs_remaining": self.b["repair_limit"] - len(actions), "checks": {}, "placement": issue,
+            })
+        self.steer("adaptation", evidence)
+        return 0
 
     def require_current_draft(self, current):
         if "workspace_baseline" in self.b:
@@ -198,10 +275,19 @@ class Attempts:
             return VERDICTS[result.status]
 
         if operation == "verify":
-            if "workspace_baseline" in self.b:
+            if "placement_digest" in self.b:
+                owner = node.removesuffix("-gate") + "-placement"
+                _, placement = self._placement_result(run, owner, True)
+                with record(self.directory, self.b) as value:
+                    require(value["current_candidate"]["snapshot_digest"] == placement["draft_digest"],
+                            "placement verdict belongs to a different candidate")
+                if not calls:
+                    require(digest(snapshot_manifest(inventory(Path(self.b["cwd"])))) == placement["draft_digest"],
+                            "draft changed after placement check")
+            elif "workspace_baseline" in self.b:
                 self._capture_draft(run, node)
             self.ensure_target()
-        with runtime(self.directory, self.b) as (current, record):
+        with runtime(self.directory, self.b) as (current, run_record):
             if "run_binding_digest" not in self.b:
                 self.b["run_binding_digest"] = current.identity.run_binding_digest
                 save(self.directory / "binding.json", self.b)
@@ -218,7 +304,7 @@ class Attempts:
             else:
                 attempt = Attempt(uuid4().hex, int(self.b["deadline"]))
                 active(attempt)
-                set_attempt(current, record, check, attempt)
+                set_attempt(current, run_record, check, attempt)
         # Workflow lock remains held. The scheduler and Judge never inherit the Runtime lock.
         identity = current.identity
         if check in self.b["scheduled_checks"]:
@@ -250,6 +336,10 @@ class Attempts:
 
     def final_gate_receipts(self, run, current):
         gates = gate_checks(self.b)
+        if "placement_digest" in self.b:
+            _, placement = self._placement_result(run, "precision-placement", True)
+            require(current.identity.candidate_id == "c-" + placement["draft_digest"],
+                    "final placement verdict belongs to a different candidate")
         # A later gate supersedes an earlier gate for a check it repeats.
         # A check unique to an earlier gate must still have a current link there.
         owners = {check: node for node, checks in gates.items() for check in checks}
@@ -263,7 +353,7 @@ class Attempts:
         self.check_expiry(current, matched)
         return matched
 
-    def associate(self, run, node, checks, current, *, node_pass, evidence_id=None, receipts=None, selected=None):
+    def _bundle(self, run, node, checks, node_pass, evidence_id=None):
         row = run["nodes"].get(node, {})
         expected_id = self._evidence_id(node, row)
         require(row.get("evidenceId") == expected_id and evidence_id in (None, expected_id)
@@ -281,6 +371,11 @@ class Attempts:
         results = bundle.get("results")
         require(isinstance(results, list) and len(results) == len(checks) and all(isinstance(r, dict) for r in results) and
                 [r.get("id") for r in results] == checks, f"incomplete or conflicting Clawo results for {node}")
+        return expected_id, bundle
+
+    def associate(self, run, node, checks, current, *, node_pass, evidence_id=None, receipts=None, selected=None):
+        expected_id, bundle = self._bundle(run, node, checks, node_pass, evidence_id)
+        results = bundle["results"]
         calls = self.state["calls"].get(expected_id, {})
         require(calls.keys() == set(checks), f"missing or conflicting Judge result for {node}")
         selected = set(checks) if selected is None else selected
@@ -308,6 +403,10 @@ class Attempts:
     def dispatch(self, run, node, operation, check):
         self._remaining()
         gates = gate_checks(self.b)
+        if operation == "placement":
+            return self._placement(run, node)
+        if operation == "repair-placement":
+            return self._repair_placement(run, check)
         if operation == "verify":
             require(check in gates[node], "check not required in this stage")
             return self._record_call(run, node, operation, check)
@@ -354,17 +453,18 @@ class Attempts:
         reply = self.clawo.request("steer", text=text)
         require(reply.get("steered") is True, "Clawo did not queue the handoff for the next Goal")
 
+    def _guidance(self, observation):
+        if observation:
+            archive = subdir(self.directory, "rsi-events", create=True)
+            save(archive / (observation["id"] + ".json"), observation)
+            action = observation["suggestion"]
+            if action:
+                return {"repair_hint": {"action": action, "instruction": HINTS[action],
+                                        "policy_digest": observation["policy_digest"]}}
+        return {}
+
     def write_handoff(self, current, stage, receipts):
-        guidance = {}
-        if "rsi_policy" in self.b:
-            observation = event(self.b, receipts)
-            if observation:
-                archive = subdir(self.directory, "rsi-events", create=True)
-                save(archive / (observation["id"] + ".json"), observation)
-                action = observation["suggestion"]
-                if action:
-                    guidance["repair_hint"] = {"action": action, "instruction": HINTS[action],
-                                               "policy_digest": observation["policy_digest"]}
+        guidance = self._guidance(event(self.b, receipts)) if "rsi_policy" in self.b else {}
         save(self.directory / "handoff.json", {
             **guidance,
             "stage": stage, "run_id": current.identity.run_id, "candidate_id": current.identity.candidate_id,

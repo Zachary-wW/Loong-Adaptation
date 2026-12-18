@@ -1,13 +1,58 @@
 """Read archived repair references offline. No receipt is renewed or published."""
 
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
-from goal.workflow.guidance import event, validate_policy
-from judge.model import CHECKS, FINAL, Status, identifier
+from goal.workflow.guidance import event, placement_event, validate_policy
+from judge.model import CHECKS, FINAL, Status, identifier, sha256
 from task.schema import digest, require
 
 from .engine import EMPTY
+
+
+def placement_sample(root, load, binding, state, evidence, candidate, archived):
+    # Only consume a placement verdict that the live Workflow associated
+    # with the corresponding Clawo command and the exact draft it checked.
+    def linked(key, passed):
+        match = re.fullmatch(r"((?:adaptation|precision)-placement)-v(\d+)-\d+", key)
+        require(match is not None, "invalid placement evidence ID")
+        node, visit = match.groups()
+        result = state["placement_checks"][key]
+        file = root / "clawo" / binding["run_id"] / "evidence" / key / "bundle.json"
+        require(file.resolve(strict=True) == file, "unsafe placement evidence path")
+        bundle = load(file)
+        require(bundle["runId"] == binding["run_id"] and bundle["evidenceId"] == key
+                and bundle["node"] == node and bundle["passed"] is passed
+                and result["status"] == ("PASS" if passed else "FAIL")
+                and state["placement_links"][key] == digest({"diagnostic": result, "bundle": bundle}),
+                "placement evidence mismatch")
+        sha256(result["draft_digest"], "draft_digest")
+        if passed:
+            require(state["gate_candidates"][f"{node}:{int(visit)}"] == candidate
+                    == "c-" + result["draft_digest"], "placement candidate mismatch")
+        return result
+
+    issue = linked(evidence, False)
+    require("c-" + issue["draft_digest"] != candidate, "unchanged rejected draft")
+    # Never fall back to an older passing visit when the latest attempt
+    # failed or no longer matches the accepted candidate.
+    visits = {}
+    for key in state["placement_checks"]:
+        if key.startswith("precision-placement-"):
+            match = re.fullmatch(r"precision-placement-v(\d+)-(\d+)", key)
+            require(match is not None, "invalid precision placement evidence ID")
+            visit = tuple(map(int, match.groups()))
+            require(visit not in visits, "duplicate precision placement visit")
+            visits[visit] = key
+    require(visits, "no placement PASS for final candidate")
+    latest = visits[max(visits)]
+    require(state["placement_checks"][latest]["status"] == "PASS", "missing final placement PASS")
+    linked(latest, True)
+    sample = placement_event(binding, evidence, issue)
+    if archived:
+        require(load(root / "rsi-events" / (sample["id"] + ".json")) == sample, "placement event mismatch")
+    return sample, issue["draft_digest"]
 
 
 def harvest(directory, load, *, pairs=None):
@@ -19,6 +64,8 @@ def harvest(directory, load, *, pairs=None):
     require(binding["run_id"] == run["run_id"] and binding["task_id"] == run["task_id"]
             and binding["evidence_kind"] == run["mode"] and binding["workflow_digest"] == run["workflow_digest"],
             "run binding mismatch")
+    identifier(binding["run_id"], "run")
+    archived = "rsi_policy" in binding
     binding["rsi_policy"] = validate_policy(binding.get("rsi_policy", EMPTY))
 
     def receipt(check, ref):
@@ -53,6 +100,15 @@ def harvest(directory, load, *, pairs=None):
 
     events = {}
     for evidence, route in state["actions"].items():
+        if route == "repair-placement":
+            require(candidate == "c-" + run["current_candidate"]["snapshot_digest"],
+                    "final snapshot identity mismatch")
+            sample, rejected = placement_sample(root, load, binding, state, evidence, candidate, archived)
+            require(sample["id"] not in events, "duplicate placement repair")
+            if pairs is not None:
+                pairs[sample["id"]] = {"rejected_draft_digest": rejected, "passing_candidate": candidate}
+            events[sample["id"]] = sample
+            continue
         refs = state["links"][evidence]
         require(refs == state["calls"][evidence] and set(refs) in (set(CHECKS), set(CHECKS) - {"numerics"}),
                 "incomplete repair gate")

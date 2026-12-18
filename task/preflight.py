@@ -274,6 +274,11 @@ def preflight(task, task_path, output, *, allow_fixture=False):
     contract["landing_dir"] = landing.relative_to(transplant).as_posix()
     contract["write_paths"] = [path.relative_to(transplant).as_posix() for path in writes]
     contract["scope_directories"] = scope_directories([landing, *writes], transplant)
+    if "placement" in task:
+        from task.placement import baseline
+        require(contract["write_paths"] == task["write_paths"] and contract["landing_dir"] == task["landing_dir"],
+                "placement must use canonical paths without aliases")
+        contract["placement_baseline"] = baseline(transplant, task["placement"])
     launch = launch_paths(task["base_launch"], base_roots, origin)
     allowed = LAUNCH_PLACEHOLDERS | contract["assets"].keys()
     require(argument_fields(launch["args"]) <= allowed, "unknown/unsafe BASE argument placeholder")
@@ -331,6 +336,8 @@ def preflight(task, task_path, output, *, allow_fixture=False):
                 require(device in by_uuid, f"GPU preflight blocked: unavailable device {device}")
                 canonical.append(device)
                 selected.append(device)
+        require(task["base_launch"].get("gpu_uuids", selected) == selected,
+                "GPU preflight blocked: allocation UUIDs changed since discovery")
         require(len(set(selected)) == gpu_count, "GPU preflight blocked: duplicate physical GPU in CUDA_VISIBLE_DEVICES")
         # Keep the task owner's selectors as container-local CUDA indices.
         # NVML UUIDs are used only to prove physical uniqueness; this

@@ -88,6 +88,18 @@ class TargetBindingTests(TargetFixture):
         with self.assertRaisesRegex(TaskError, "collector digest"):
             self.load()
 
+    def test_direct_binding_checks_placement_before_launch(self):
+        from task.placement import baseline
+        plan = {"model_key": "fixture", "paths": {"model": "model", "data": "data"}}
+        self.contract.update(placement=plan, landing_dir="model", write_paths=list(plan["paths"]),
+                             placement_baseline=baseline(self.candidate, plan))
+        for role in ("model", "data"):
+            (self.candidate / role).mkdir()
+            (self.candidate / role / "net.py").write_text("class Model: pass")
+        self.binding = self.write_binding(self.collector, self.bwrap)
+        with self.assertRaisesRegex(TaskError, "expected model package"):
+            self.load()
+
     def test_binding_rejects_changed_candidate(self):
         (self.candidate / "recipe.json").write_text('{"registry":"changed"}')
         with self.assertRaisesRegex(TaskError, "candidate fingerprint"):

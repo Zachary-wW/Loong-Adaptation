@@ -32,10 +32,15 @@ scope: train
 base_paths:
   - /data/src/native-model
 transplant_path: /data/work/LoongForge
-landing_dir: loongforge/embodied
+landing_dir: loongforge/embodied/model/my_model
 write_paths:
-  - loongforge/embodied
+  - loongforge/embodied/model/my_model
   - WORK_LOG.md
+placement:
+  model_key: my_model
+  paths:
+    loongforge/embodied/model/my_model: model
+    WORK_LOG.md: log
 
 ckpt: /data/assets/checkpoint
 datasets:

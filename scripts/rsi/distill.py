@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from goal.workflow.guidance import HINTS
+from goal.workflow.guidance import HINTS, PLACEMENT
 from judge.bindings import snapshot_digest
 from judge.model import sha256
 from task import TaskError
@@ -108,13 +108,28 @@ def distill(directory, load, model=None):
     root = directory.resolve(strict=True)
     events, final = harvest(root, load, pairs=pairs)
     require(events, "no supported repair events")
-    inputs = [{"signals": sample["signals"], **changes(root, *pairs[sample["id"]])} for sample in events]
-    labels, meta = ([infer(row) for row in inputs], None) if not model else model_actions(inputs, model)
-    drafts = []
-    for sample, summary, label in zip(events, inputs, labels):
-        validate_case({"event": sample, "action": label, "split": "train"})
-        require(label is None or label in summary["components"], "action not supported by the patch")
-        drafts.append({"event": sample, "action": label, "snapshots": pairs[sample["id"]],
-                       "changes": summary, "needs_review": True})
+    # Rejected drafts were never published. Keep those diagnostics out of
+    # the snapshot diff and any optional model prompt.
+    inputs, drafts, meta = [], [], None
+    for sample in events:
+        pair = pairs[sample["id"]]
+        draft = {"event": sample, "needs_review": True}
+        if isinstance(pair, dict):
+            snapshot(root, pair["passing_candidate"])
+            draft.update(placement=pair, action=PLACEMENT[sample["signals"][0]])
+        else:
+            summary = {"signals": sample["signals"], **changes(root, *pair)}
+            inputs.append(summary)
+            draft.update(snapshots=pair, changes=summary)
+        drafts.append(draft)
+    if model and inputs:
+        labels, meta = model_actions(inputs, model)
+    else:
+        labels = [infer(row) for row in inputs]
+    for draft, label in zip((d for d in drafts if "changes" in d), labels, strict=True):
+        require(label is None or label in draft["changes"]["components"], "action not supported by the patch")
+        draft["action"] = label
+    for draft in drafts:
+        validate_case({"event": draft["event"], "action": draft["action"], "split": "train"})
     return {"drafts": drafts, "source": events[0]["source"], "final_receipt_digest": final,
             "model_usage": meta, "inputs_digest": digest(inputs), "formal_acceptance": False}

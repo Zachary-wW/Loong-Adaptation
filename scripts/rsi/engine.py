@@ -1,6 +1,6 @@
 """Fit a small diagnostic policy on reviewed examples, then gate once on held-out tasks."""
 
-from goal.workflow.guidance import HINTS, PRECISION, SIGNALS, suggest, validate_policy
+from goal.workflow.guidance import PLACEMENT, SIGNALS, allowed_action, suggest, validate_policy
 from judge.model import sha256
 from task.schema import digest, fields, require
 
@@ -19,11 +19,10 @@ def validate_case(row):
         sha256(sample[key], key)
     keys = sample["signals"]
     require(isinstance(keys, list) and keys and keys == [s for s in SIGNALS if s in keys]
-            and ("loss_drift" not in keys or len(keys) == 1), "invalid diagnostic signals")
+            and (len(keys) == 1 or not set(keys).intersection({"loss_drift", *PLACEMENT})), "invalid diagnostic signals")
     for action in (row["action"], sample["suggestion"]):
         if action is not None:
-            require(isinstance(action, str) and action in HINTS
-                    and (action in PRECISION) == ("loss_drift" in keys), "invalid diagnostic action")
+            require(allowed_action(keys[0], action), "invalid diagnostic action")
     return row
 
 

@@ -18,6 +18,16 @@ write_paths:
   - examples/giga_brain07
   - WORK_LOG.md
 
+placement:
+  model_key: giga_brain07
+  reference_packages: []
+  paths:
+    loongforge/models/embodied/giga_brain07: model
+    loongforge/data/embodied/giga_brain07: data
+    configs/models/giga_brain07: config
+    examples/giga_brain07: example
+    WORK_LOG.md: log
+
 base_env:
   python: null
   python_version: null
@@ -112,7 +122,7 @@ comparison:
 
 budget:
   gpus: null
-  min_free_memory_mib: 81920
+  min_free_memory_mib: null
   max_base_runs: 2
   max_gpu_hours: null
   max_wall_seconds: null

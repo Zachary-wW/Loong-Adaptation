@@ -50,6 +50,12 @@ Task 原子发布 `freeze.json`、任务契约、BASE 产物清单和生成的 `
 
 ## Candidate 和正式回执
 
+任务生成时回读所有者输入，核对 TARGET 根目录、主目录和 `write_paths`，拒绝分析阶段增删路径。声明 `placement` 时，每个授权路径对应一个职责。预检记录授权范围以外的目录树摘要、注册文件结构和公共文件的类与模型分支。Workflow 在发布候选前检查目录职责，直接执行 TARGET 时也会在启动前复查。规则和自检命令见[代码落点检查](../task/README.md#placement-checks)。
+
+声明 `placement` 的受管 Workflow 在每个 Goal 后单独执行落点检查。模型或数据实现错位、缺少模型实现、配置目录含不允许的文件、注册文件超出职责、共享代码混入专属逻辑均可在 `max_repair_rounds` 内回到适配阶段。检查器一次报告一个问题。回修和 Judge 失败共用次数与截止时间。越权修改、快照损坏、证据不一致等直接阻断。
+
+被拒草稿不作为新候选发布，不触发 TARGET，也不签发 Judge 回执。受保护的 `handoff.json` 通过 `placement` 传递诊断，`candidate_id` 保留上一个快照身份。最终验收仍需当前候选通过落点检查和全部 Judge 检查。[RSI 建议](../scripts/rsi/README.md#代码落点回放)只影响 Agent 优先排查的内容。
+
 正式 Workflow 在首个 Goal 前记录初始 TARGET 快照摘要 `baseline_snapshot_digest`。每个 Goal 完成后，Runtime 核对 `write_paths`，按路径、内容和规范化权限生成只读候选文件树。快照不包含根目录的 Git 元数据。候选变化后清除活动尝试和旧 TARGET 绑定，旧回执保留供追溯。
 
 Task 的 `target` 命令根据冻结任务和受保护绑定执行 collector，GPU 列表长度必须同时等于 `budget.gpus` 和 `training.world_size`。正式模式下 Judge 只读受保护证据。回执通过 `run_binding_digest` 绑定当前运行记录，初始快照摘要参与该绑定。证据字段和权限见 [Judge 记录规范](../judge/README.md#protected-runtime-records)。Workflow 在账本中关联作业、检查尝试和 Clawo Evidence，Judge 回执中的 `job_ids` 保持为空。
@@ -84,6 +90,8 @@ Final Contract 只调用 `accept`，不新启 GPU；结单前复核候选仍有�
 - **Integrity** 验证冻结输入、脚本、快照与回执摘要，检查受控产物路径和身份；`official_target` 模式还重新验证 `target-record.json`、所有 raw artifact、`invocation.json`、候选指纹、collector/bubblewrap 摘要和 `gpu-guard.json`。Judge 不重跑 collector。真实训练路径与首次适配代码审查共同支撑候选可信度。
 
 ## GPU 作业与 Handoff
+
+冻结前用[资源探测](../task/README.md#discover-idle-gpus)在外部指定的范围内查找空闲设备。模型配方负责声明训练所需的设备数。显存下限来自同口径实测峰值加余量，或任务方提供的每卡需求。只有空闲观测时，容量结论为未知。探测结果不预留资源。使用探测结果绑定时，`base_launch.gpu_uuids` 按 rank 顺序保存物理设备标识，预检会拒绝映射变化。启动前仍需复查进程、利用率、UUID 和空闲显存。
 
 当前的正式 TARGET 路径由 Task 执行，而不是由 Judge 执行：`python -m task target --frozen RUN --binding BINDING --output NEW_EVIDENCE` 先调用 `check_gpu_launch` 写入 `gpu-guard.json`，再在 `GpuSandbox` 中运行 collector。Sandbox 只暴露绑定列表中的每个 `/dev/nvidia<N>` 和辅助 NVIDIA 控制节点，不共享网络、PID、IPC 或 UTS 命名空间，并提供独立的 `/proc` 和 `/dev/shm`；snapshot、collector、contract 和 assets 只读，输出目录可写。`CUDA_VISIBLE_DEVICES` 必须是逗号分隔的绑定列表，且列表长度等于 `budget.gpus` 与 `training.world_size`；宿主 `LD_LIBRARY_PATH` 条目保留后追加固定的 CUDA/torch/UCC/UCX/OpenMPI 路径。
 

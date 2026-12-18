@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect the rank-0 sample window from GigaBrain 0.7's native loader on CPU.
+"""Collect per-rank sample windows from GigaBrain 0.7's native loader on CPU.
 
 This command builds the native ``GigaBrain07Trainer`` loader, transforms, and
 collator, then consumes the approved optimizer step window. It does not
@@ -32,7 +32,6 @@ from typing import Any
 
 
 EXPECTED_RUNNER = "gigabrain07.GigaBrain07Trainer"
-DEFAULT_SEED = 6666
 _ALLOWED_DEFAULT_SAMPLER_KEYS = frozenset(
     {"type", "shuffle", "infinite", "seed"}
 )
@@ -171,12 +170,13 @@ def validate_config(
 
     launch = _mapping(top.get("launch"), "config.launch")
     gpu_ids = launch.get("gpu_ids")
-    if not isinstance(gpu_ids, (list, tuple)) or len(gpu_ids) != 1:
-        raise SamplePlanError("config.launch.gpu_ids must describe exactly one rank")
-    _zero(gpu_ids[0], "config.launch.gpu_ids[0]")
+    if not isinstance(gpu_ids, (list, tuple)) or not gpu_ids or any(
+        type(i) is not int or i < 0 for i in gpu_ids
+    ) or len(set(gpu_ids)) != len(gpu_ids):
+        raise SamplePlanError("config.launch.gpu_ids requires distinct GPU ordinals")
     _one(launch.get("num_machines", 1), "config.launch.num_machines")
-    if "world_size" in launch:
-        _one(launch["world_size"], "config.launch.world_size")
+    if "world_size" in launch and _exact_int(launch["world_size"], "world_size") != len(gpu_ids):
+        raise SamplePlanError("world size differs from gpu_ids")
 
     train_raw = _mapping(top.get("train"), "config.train")
     if _exact_int(steps, "steps") <= 0 or _exact_int(
@@ -189,8 +189,8 @@ def validate_config(
         "config.train.gradient_accumulation_steps",
     )
     _one(train_raw.get("data_parallel_size", 1), "config.train.data_parallel_size")
-    if "world_size" in train_raw:
-        _one(train_raw["world_size"], "config.train.world_size")
+    if "world_size" in train_raw and _exact_int(train_raw["world_size"], "world_size") != len(gpu_ids):
+        raise SamplePlanError("world size differs from gpu_ids")
     if "rank" in train_raw:
         _zero(train_raw["rank"], "config.train.rank")
     if "start_step" in train_raw:
@@ -206,7 +206,7 @@ def validate_config(
         )
     if _pipeline_profile_enabled(train_raw.get("pipeline_profile"), environ):
         raise SamplePlanError("pipeline profiling must be disabled for sample collection")
-    seed = _exact_int(train_raw.get("seed", DEFAULT_SEED), "config.train.seed")
+    seed = _exact_int(train_raw.get("seed"), "config.train.seed")
     if seed <= 0:
         raise SamplePlanError("config.train.seed must be positive")
     train = dict(train_raw)
@@ -226,10 +226,8 @@ def validate_config(
     dataloaders = _mapping(top.get("dataloaders"), "config.dataloaders")
     data_raw = dataloaders.get("train")
     data = _mapping(data_raw, "config.dataloaders.train")
-    _one(
-        data.get("batch_size_per_gpu", 1),
-        "config.dataloaders.train.batch_size_per_gpu",
-    )
+    if _exact_int(data.get("batch_size_per_gpu", 1), "batch_size_per_gpu") <= 0:
+        raise SamplePlanError("batch_size_per_gpu must be positive")
     if "num_workers" not in data:
         raise SamplePlanError("config.dataloaders.train.num_workers is required")
     _zero(data["num_workers"], "config.dataloaders.train.num_workers")
@@ -312,6 +310,10 @@ def _assert_cpu_accelerator(accelerator: Any) -> None:
 
 
 def capture_sample_id(batch: Any) -> str:
+    return batch_ids(batch, 1)[0]
+
+
+def batch_ids(batch: Any, size: int) -> list[str]:
     """Apply the same identity precedence as the native forward hook."""
     for path in (_REPO_ROOT, Path(__file__).resolve().parent):
         if str(path) not in sys.path:
@@ -322,17 +324,17 @@ def capture_sample_id(batch: Any) -> str:
         identities = Capture.batch_identities(batch)
     except Exception as exc:
         raise SamplePlanError(f"native batch identity extraction failed: {exc}") from exc
-    if len(identities) != 1 or not identities[0].strip():
+    if len(identities) != size or not all(item.strip() for item in identities):
         raise SamplePlanError(
-            "native first batch must contain exactly one sample identity, "
+            f"native first batch must contain exactly {size} sample identities, "
             f"got {len(identities)}"
         )
-    return identities[0]
+    return identities
 
 
 def collect_sample_ids(
     config_path: Path, *, steps: int, scratch: Path, bound_roots: tuple[Path, ...],
-) -> list[str]:
+) -> dict[str, list[str]]:
     """Build the native loader and consume the first N delivered CPU batches."""
     try:
         from giga_train import load_config
@@ -385,17 +387,27 @@ def collect_sample_ids(
             )
         if getattr(sampler, "epoch", 0) != 0:
             raise SamplePlanError("native DefaultSampler is not at epoch 0")
+        world = len(config["launch"]["gpu_ids"])
+        size = validated.data.get("batch_size_per_gpu", 1)
+        if world > 1:
+            # Accelerate split_batches=False distributes whole consecutive batches.
+            # Reproduce the native sampler's global-batch padding before epoch 0.
+            if getattr(accelerator, "split_batches", False) or getattr(accelerator, "dispatch_batches", False):
+                raise SamplePlanError("unsupported Accelerate batch sharding")
+            global_size = size * world
+            sampler.total_size = ((sampler.data_size + global_size - 1) // global_size) * global_size
         loader = accelerator.prepare_data_loader(raw_loader)
         iterator = iter(loader)
-        identities = []
+        identities = {str(rank): [] for rank in range(world)}
         try:
-            for step in range(steps):
+            for index in range(steps * world):
+                step, rank = divmod(index, world)
                 try:
                     batch = next(iterator)
                 except StopIteration as exc:
                     raise SamplePlanError(f"native DataLoader ended before step {step}") from exc
                 assert_batch_cpu(batch)
-                identities.append(capture_sample_id(batch))
+                identities[str(rank)].extend(batch_ids(batch, size))
         finally:
             close = getattr(iterator, "close", None)
             if close is not None:
@@ -498,7 +510,7 @@ def collect_sample_plan(config: Path, output: Path, task: Path, steps: int) -> P
         raise SamplePlanError("approved config or native inputs changed during CPU collection")
     return _write_plan(output, {
         "schema_version": SAMPLE_PLAN_SCHEMA_VERSION, "start_step": 0, "steps": steps,
-        "sample_ids_by_rank": {"0": samples}, "provenance": before,
+        "sample_ids_by_rank": samples, "provenance": before,
     })
 
 
@@ -508,7 +520,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--schema-version", choices=("2",), help=argparse.SUPPRESS)
     parser.add_argument("--task", type=Path, required=True, help="ten-key owner input")
-    parser.add_argument("--steps", type=int, required=True, help="number of CPU batches starting at zero")
+    parser.add_argument("--steps", type=int, required=True, help="optimizer steps per rank starting at zero")
     return parser
 
 

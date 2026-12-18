@@ -8,6 +8,24 @@ The staged Workflow uses a [per-run Clawo process](../../docs/design/clawo-embed
 
 Managed runs may include `"rsi_policy": {"version": "1", "rules": {}}` in the Workflow configuration to record diagnostic events. To enable hints, supply a reviewed policy from an [offline RSI experiment](../../scripts/rsi/README.md). The policy digest is part of the Goal objective. The existing routing predicate and budget must authorize the repair before a hint can appear. Omit the field to disable both recording and hints.
 
+### Placement before training
+
+For a managed task with a frozen `placement` plan, each Goal runs through a
+placement verifier before the usual Judge checks. A mismatch inside the allowed
+tree can reopen adaptation, even after a precision edit. Both routes spend
+the same repair budget. Changes outside the write scope, invalid snapshots,
+and missing evidence block the run. The direct TARGET command only validates
+the snapshot and cannot open a Goal.
+
+A rejected draft stays in the editable workspace. During repair the
+`placement` object in `handoff.json` contains `signal`, `path`, `line`
+(nullable) and `draft_digest`. The `checks` map is empty. `candidate_id` and `snapshot_digest`
+identify the previous snapshot. This handoff omits the Judge's environment-bound
+`candidate_digest` because a TARGET binding may not yet exist. The workflow correlates `attempts.json` with Clawo evidence
+before sending a repair or allowing Judge checks. The rejected draft gets no
+TARGET job or Judge receipt. With a policy, the RSI event contains a diagnostic
+ID and signal without source paths. Keep the Clawo bundles for offline review.
+
 ## Run both training Skills on CPU
 
 Use Clawo 8.6.0, Node.js 22, a configured Codex engine, and the Python dependencies in this repository. Use a disposable checkout and a fresh run directory. This path loads `model-adaptation`, runs the adaptation Gate, loads `precision-alignment`, and checks the current candidate before Final Contract. It accepts only `local_fixture` with zero GPUs.
@@ -227,7 +245,7 @@ python3 -B -m goal.workflow start --root /srv/loong-adaptation/judge \
   --config /srv/loong-adaptation/workflow.json
 ```
 
-`start` records the initial protected snapshot digest in `run.json.baseline_snapshot_digest` before submitting the Workflow. Retain `snapshots/c-<baseline_snapshot_digest>/` for [delivery](../../scripts/delivery/README.md). GPU allocation can begin when Clawo dispatches a verifier. The compiled spec puts the frozen absolute provisioning launcher on both the adaptation and precision Goal nodes, so a formal run cannot silently fall back to same-user Goal execution. The first dispatched adaptation verifier captures the Goal's candidate, asks the bridge to query by the immutable run/candidate/TARGET key, and submits only after an authoritative `absent`. Later verifiers reuse the bound protected record. A Numerics-only failure routes to the Precision Skill; its new candidate gets a new key and immutable evidence directory. `status` and `resume` reconcile Clawo and local records without submitting a TARGET job. If no target has been bound yet, they return an unbound handoff with `accepted: false` and `formal_acceptance: false`.
+`start` records the initial protected snapshot digest in `run.json.baseline_snapshot_digest` before submitting the Workflow. Retain `snapshots/c-<baseline_snapshot_digest>/` for [delivery](../../scripts/delivery/README.md). GPU allocation can begin when Clawo dispatches a verifier. The compiled spec puts the frozen absolute provisioning launcher on both the adaptation and precision Goal nodes, so a formal run cannot silently fall back to same-user Goal execution. After the Goal's candidate passes capture and any placement checks, the first Judge verifier asks the bridge to query by the immutable run/candidate/TARGET key, and submits only after an authoritative `absent`. Later verifiers reuse the bound protected record. A Numerics-only failure routes to the Precision Skill; its new candidate gets a new key and immutable evidence directory. `status` and `resume` reconcile Clawo and local records without submitting a TARGET job. If no target has been bound yet, they return an unbound handoff with `accepted: false` and `formal_acceptance: false`.
 
 This ledger accounts for TARGET jobs in this Workflow. Operators must account separately for BASE, diagnostics and any other allocations against the approved total. The request budget carries the frozen GPU and wall maxima plus the remaining cumulative allowance from all submitted or known TARGET jobs. Workflow rejects lower counters, status regressions, cleanup revocation, a known job that turns absent, a job that fails or remains unclean, and an over-budget reply. A restart reopens the same request, queries the existing job, and does not submit it again.
 

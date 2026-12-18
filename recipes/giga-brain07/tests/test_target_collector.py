@@ -41,7 +41,7 @@ os.environ.update(_ORIGINAL_ENV)
 
 def _asset(root: Path, name: str) -> dict[str, str]:
     path = root / name
-    path.write_text("fixture\n", encoding="utf-8")
+    path.write_text('{"train": {}}' if name == "approved_config" else "fixture\n", encoding="utf-8")
     return {
         "path": str(path),
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -112,6 +112,9 @@ def _flag_value(args: list[str], flag: str) -> str:
 
 class TargetCollectorMappingTest(unittest.TestCase):
     def setUp(self) -> None:
+        allocation = mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "4"})
+        allocation.start()
+        self.addCleanup(allocation.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.contract = _contract(self.root)
@@ -202,6 +205,18 @@ class TargetCollectorMappingTest(unittest.TestCase):
         )
         self.assertIn(f"model.pretrained={assets['checkpoint']['path']}", args)
 
+    def test_recompute_and_allocation_follow_contract(self):
+        path = Path(self.contract["assets"]["approved_config"]["path"])
+        path.write_text(json.dumps({"train": {"activation_checkpointing": True,
+                         "activation_class_names": ["Gemma2DecoderLayerWithExpert__##__2"]}}))
+        args = collector._native_arguments(self.contract, self.output, split_layout=True)
+        self.assertEqual(_flag_value(args, "--activation-checkpoint-module-patterns"),
+                         "paligemma_with_expert.layers.0,paligemma_with_expert.layers.1")
+        with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": ""}), mock.patch.object(
+            collector, "GPU_ALLOCATION", ""
+        ), self.assertRaises(collector.CollectorError):
+            collector._gpu_devices(1)
+
     def test_training_environment(self) -> None:
         env = collector._training_environment(
             self.contract, self.root, self.output
@@ -216,7 +231,7 @@ class TargetCollectorMappingTest(unittest.TestCase):
             env[collector.TARGET_OBSERVATION_ENV],
             str(self.output / "work" / collector.TARGET_OBSERVATION_DIRNAME),
         )
-        self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "0")
+        self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "4")
         self.assertEqual(env["TRAIN_ITERS"], "3")
         self.assertEqual(env["SAVE_INTERVAL"], "0")
         self.assertEqual(env["BATCH_SIZE"], "1")

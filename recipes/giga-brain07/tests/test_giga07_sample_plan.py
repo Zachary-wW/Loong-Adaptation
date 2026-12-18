@@ -142,12 +142,12 @@ print(json.dumps({
         self.assertIsNone(validated.train["log_with"])
         self.assertFalse(validated.train["allow_tf32"])
 
-    def test_config_rejects_non_single_rank_batch_or_step(self) -> None:
+    def test_config_rejects_invalid_rank_batch_or_step(self) -> None:
         mutations = [
             (("train", "max_steps"), 2),
-            (("launch", "gpu_ids"), [0, 1]),
+            (("launch", "gpu_ids"), [0, 0]),
             (("train", "gradient_accumulation_steps"), 2),
-            (("dataloaders", "train", "batch_size_per_gpu"), 2),
+            (("dataloaders", "train", "batch_size_per_gpu"), 0),
             (("train", "data_parallel_size"), 2),
             (("train", "worker_profile"), True),
         ]
@@ -225,15 +225,15 @@ print(json.dumps({
         self.assertEqual(SAMPLE_PLAN.capture_sample_id({"index": [4]}), "4")
         with self.assertRaisesRegex(SAMPLE_PLAN.SamplePlanError, "no sample identity"):
             SAMPLE_PLAN.capture_sample_id({})
-        with self.assertRaisesRegex(SAMPLE_PLAN.SamplePlanError, "exactly one"):
+        with self.assertRaisesRegex(SAMPLE_PLAN.SamplePlanError, "exactly 1"):
             SAMPLE_PLAN.capture_sample_id({"index": [1, 2]})
 
     def test_collect_uses_fake_native_loader_without_prepare_or_models(self) -> None:
         calls = {"sync": 0, "get": 0, "prepare_data_loader": 0}
-        batches = [{"index": [9]}]
+        batches = [{"index": [i, i + 1]} for i in range(0, 8, 2)]
         raw_loader = SimpleNamespace(
             batch_sampler=SimpleNamespace(
-                sampler=type("DefaultSampler", (), {"epoch": 0})()
+                sampler=type("DefaultSampler", (), {"epoch": 0, "data_size": 7})()
             )
         )
         prepared_loader = list(batches)
@@ -280,6 +280,9 @@ print(json.dumps({
 
         native_module._sync_state_input_config = sync_state_input_config
         config = valid_config()
+        config["launch"]["gpu_ids"] = [3, 7]
+        config["train"]["max_steps"] = 2
+        config["dataloaders"]["train"]["batch_size_per_gpu"] = 2
         giga_train = ModuleType("giga_train")
         giga_train.load_config = lambda path: config
         fake_torch = ModuleType("torch")
@@ -299,9 +302,10 @@ print(json.dumps({
                 giga_train.__file__ = native_module.__file__ = str(config_path)
                 giga_train.load_config.__module__ = "giga_train"
                 observed = SAMPLE_PLAN.collect_sample_ids(
-                    config_path, steps=1, scratch=config_path.parent, bound_roots=(config_path.parent.resolve(),)
+                    config_path, steps=2, scratch=config_path.parent, bound_roots=(config_path.parent.resolve(),)
                 )
-        self.assertEqual(observed, ["9"])
+        self.assertEqual(observed, {"0": ["0", "1", "4", "5"], "1": ["2", "3", "6", "7"]})
+        self.assertEqual(raw_loader.batch_sampler.sampler.total_size, 8)
         self.assertEqual(
             calls, {"sync": 1, "get": 1, "prepare_data_loader": 1}
         )

@@ -174,7 +174,7 @@ def validate_config(config: Any, contract: dict[str, Any], config_path: str | Pa
         "world_size": len(gpu_ids),
         "gradient_accumulation_steps": train.get("gradient_accumulation_steps", 1),
         "steps": train.get("max_steps"),
-        "seed": train.get("seed", 6666),
+        "seed": train.get("seed"),
     }
     for name, value in checks.items():
         _same(_integer(value, name), frozen[name], name)
@@ -555,12 +555,15 @@ class Capture:
         step = len(self.records)
         if step >= self.training["steps"]:
             raise CaptureError("native forward delivered an extra batch outside the step window")
-        if len(self.samples) != step:
+        size = self.training["micro_batch_size"]
+        if len(self.samples) != step * size:
             raise CaptureError(f"native delivered multiple forward batches for step {step}")
-        if len(identities) != 1 or not identities[0].strip():
-            raise CaptureError(f"native forward step {step} must deliver one sample identity")
-        self.sample_events.append({"ordinal": step + 1, "step": step, "rank": self.rank,
-                                   "identity": identities[0]})
+        if len(identities) != size or not all(item.strip() for item in identities):
+            count = "one sample identity" if size == 1 else f"{size} sample identities"
+            raise CaptureError(f"native forward step {step} must deliver {count}")
+        for offset, identity in enumerate(identities, 1):
+            self.sample_events.append({"ordinal": step * size + offset, "step": step,
+                                       "rank": self.rank, "identity": identity})
         self.samples.extend(identities)
         self._write_samples()
 
@@ -588,12 +591,14 @@ class Capture:
             raise CaptureError(f"native backward step {step} is out of order; expected {len(self.records)}")
         if step in self._pending_records:
             raise CaptureError(f"native duplicate pending step {step}")
-        if len(self.samples) != step + 1:
+        size = self.training["micro_batch_size"]
+        window = slice(step * size, (step + 1) * size)
+        if len(self.samples) != window.stop:
             raise CaptureError(f"native backward needs exactly one delivered forward batch at step {step}")
-        expected = self.training["sample_ids_by_rank"][str(self.rank)][step]
-        if self.samples[step] != expected:
+        expected = self.training["sample_ids_by_rank"][str(self.rank)][window]
+        if self.samples[window] != expected:
             raise CaptureError(f"native sample differs from frozen plan at step {step}: "
-                               f"observed {self.samples[step]!r}, expected {expected!r}")
+                               f"observed {self.samples[window]!r}, expected {expected!r}")
         return {"step": step, "rank": self.rank, "metrics": {"total_loss": _raw_loss(loss)}}
 
     def finalize(self) -> None:
@@ -691,6 +696,8 @@ def _wait_for_ranks(output_root: Path, world_size: int, timeout: float = 600.0) 
 def _aggregate_ranks(output_root: Path, contract: dict[str, Any], world_size: int) -> None:
     samples: dict[str, Any] = {}
     metrics: list[dict[str, Any]] = []
+    observations = {}
+    effective = None
     for rank in range(world_size):
         rank_root = _rank_root(output_root, rank)
         try:
@@ -706,12 +713,15 @@ def _aggregate_ranks(output_root: Path, contract: dict[str, Any], world_size: in
             raise CaptureError(f"native rank {rank} samples are not rank-scoped")
         samples.update(rank_samples)
         metrics.extend(rank_metrics)
-        (output_root / "effective.json").write_bytes(
-            (rank_root / "effective.json").read_bytes()
-        )
-        (output_root / "native-observation.json").write_bytes(
-            (rank_root / "native-observation.json").read_bytes()
-        )
+        current = (rank_root / "effective.json").read_bytes()
+        if effective is not None and effective != current:
+            raise CaptureError("native ranks disagree on effective configuration")
+        effective = current
+        observations[str(rank)] = json.loads((rank_root / "native-observation.json").read_text())
+    (output_root / "effective.json").write_bytes(effective)
+    (output_root / "native-observation.json").write_bytes(canonical(
+        observations["0"] if world_size == 1 else {"by_rank": observations}
+    ))
     expected = {
         (step, rank)
         for step in range(contract["training"]["start_step"],
@@ -719,7 +729,7 @@ def _aggregate_ranks(output_root: Path, contract: dict[str, Any], world_size: in
         for rank in range(world_size)
     }
     observed = {(row.get("step"), row.get("rank")) for row in metrics}
-    if observed != expected:
+    if observed != expected or len(metrics) != len(expected):
         raise CaptureError(
             f"native aggregated step/rank evidence differs: observed {sorted(observed)}, "
             f"expected {sorted(expected)}"
@@ -733,11 +743,9 @@ def _aggregate_ranks(output_root: Path, contract: dict[str, Any], world_size: in
     )
 
 
-def run_native(config_path: str, entrypoint: str, output: str) -> None:
-    output_root = Path(output)
-    _reject_symlink_components(output_root)
+def _check_attempt(output_root: Path) -> None:
     runner_owned = {"runtime", "invocation.json", "stdout.log", "stderr.log",
-                    "gpu-guard.json", ".ranks"}
+                    "gpu-guard.json"}
     if output_root.exists():
         if output_root.is_symlink() or not output_root.is_dir():
             raise CaptureError(f"native output must be a regular attempt directory: {output_root}")
@@ -756,11 +764,29 @@ def run_native(config_path: str, entrypoint: str, output: str) -> None:
                 raise CaptureError(f"native runner path is not a regular file: {entry}")
     else:
         output_root.mkdir(parents=True)
-    contract = json.loads(Path(os.environ["MODELADAPTER_CONTRACT"]).read_text())
+
+
+def run_native(config_path: str, entrypoint: str, output: str) -> None:
+    output_root = Path(output)
+    _reject_symlink_components(output_root)
     rank = int(os.environ.get("RANK", "0"))
     world_size = int(os.environ.get("WORLD_SIZE", "1"))
     if not 0 <= rank < world_size:
         raise CaptureError(f"native rank {rank} is outside WORLD_SIZE {world_size}")
+    # Only rank zero checks the pristine runner directory. Other ranks wait for
+    # it to create the exclusive rank root before writing any observations.
+    ranks = output_root / ".ranks"
+    if rank == 0:
+        _check_attempt(output_root)
+        ranks.mkdir()
+    else:
+        deadline = time.monotonic() + 120
+        while not ranks.is_dir():
+            if time.monotonic() > deadline:
+                raise CaptureError("native rank zero did not initialize the attempt")
+            time.sleep(0.1)
+        _reject_symlink_components(ranks)
+    contract = json.loads(Path(os.environ["MODELADAPTER_CONTRACT"]).read_text())
     if world_size != contract["training"]["world_size"]:
         raise CaptureError("native process world size differs from frozen world_size")
     from giga_train import load_config
@@ -768,6 +794,7 @@ def run_native(config_path: str, entrypoint: str, output: str) -> None:
     config = load_config(config_path)
     observed = validate_config(config, contract, config_path)
     rank_root = _rank_root(output_root, rank)
+    rank_root.mkdir()
     capture = Capture(rank_root, contract, observed)
     # Checkpointing must be attempt-local.  The source config remains immutable;
     # this copy is the only config handed to the official native entrypoint.

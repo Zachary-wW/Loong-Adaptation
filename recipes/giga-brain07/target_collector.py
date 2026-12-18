@@ -444,6 +444,23 @@ def _bootstrap(snapshot: Path) -> dict[str, Any]:
     }
 
 
+def _checkpoint_args(contract: dict[str, Any], split_layout: bool) -> list[str]:
+    prefix = ("" if split_layout else "model.") + "paligemma_with_expert.layers."
+    if "approved_config" not in contract["assets"]:
+        return ["--activation-checkpoint-module-patterns", prefix + "*"]
+    config = json.loads(Path(contract["assets"]["approved_config"]["path"]).read_text())
+    train = config["train"]
+    if not train.get("activation_checkpointing", False):
+        return []
+    names = train.get("activation_class_names")
+    if not isinstance(names, list) or len(names) != 1 or not isinstance(names[0], str):
+        raise CollectorError("expected one native activation checkpoint pattern")
+    cls, _, n = names[0].partition("__##__")
+    if cls != "Gemma2DecoderLayerWithExpert" or not n.isdigit() or not 1 <= int(n) <= 26:
+        raise CollectorError("unsupported native activation checkpoint pattern")
+    return ["--activation-checkpoint-module-patterns", ",".join(prefix + str(i) for i in range(int(n)))]
+
+
 def _native_arguments(
     contract: dict[str, Any], output_dir: Path, *, split_layout: bool = False, steps: int = 1
 ) -> list[str]:
@@ -530,8 +547,7 @@ def _native_arguments(
         "1",
         "--wandb-mode",
         "disabled",
-        "--activation-checkpoint-module-patterns",
-        "paligemma_with_expert.layers.*" if split_layout else "model.paligemma_with_expert.layers.*",
+        *_checkpoint_args(contract, split_layout),
         "--fsdp-wrap-modules",
         "SiglipEncoderLayer,Gemma2DecoderLayerWithExpert",
         "--fsdp-min-param-num",
@@ -889,9 +905,6 @@ def _gpu_devices(world_size: int) -> list[str]:
 
     raw = os.environ.get("CUDA_VISIBLE_DEVICES", "") or GPU_ALLOCATION
     values = [] if not raw else [item.strip() for item in raw.split(",")]
-    if world_size == 1 and not values:
-        # Direct, non-sandboxed collector probes use the conventional device.
-        return ["0"]
     if not values or any(not item.isdigit() for item in values):
         raise CollectorError(
             "CUDA_VISIBLE_DEVICES must contain the allocated integer GPU selectors"

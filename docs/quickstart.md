@@ -47,6 +47,11 @@ landing_dir: loongforge/models/embodied/my_model
 write_paths:
   - loongforge/models/embodied/my_model
   - WORK_LOG.md
+placement:
+  model_key: my_model
+  paths:
+    loongforge/models/embodied/my_model: model
+    WORK_LOG.md: log
 scope: train
 ckpt: /path/to/checkpoint
 datasets:

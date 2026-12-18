@@ -26,6 +26,14 @@ class TargetWorkflowTests(TargetFixture):
         super().setUp()
         self.assertIsNotNone(shutil.which("node"), "Clawo runner tests require Node.js 22 on PATH")
         self.task["budget"].update(max_wall_seconds=45, max_repair_rounds=1)
+        self.scenario = {
+            "test_placement_repair_only_submits_corrected_target": "placement",
+            "test_placement_repeat_keeps_target_unbound": "placement-repeat",
+        }.get(self._testMethodName, "managed")
+        if self.scenario.startswith("placement"):
+            self.task["write_paths"].append("data")
+            self.task["placement"] = {"model_key": "fixture", "paths": {
+                "model": "model", "data": "data", "WORK_LOG.md": "log"}}
         self.save()
         self.prepare_freeze()
         self.candidate_workspace = self.root / "target"
@@ -112,7 +120,7 @@ class TargetWorkflowTests(TargetFixture):
 
     def run_cli(self, operation, run, *, code=0):
         result = subprocess.run([sys.executable, "-B", "-m", "goal.workflow", *self.args(operation, run)],
-                                cwd=ROOT, env=runner_env(self.protected, "managed"), capture_output=True, text=True, timeout=30)
+                                cwd=ROOT, env=runner_env(self.protected, self.scenario), capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, code,
                          result.stdout + result.stderr + "\n" + runner_logs(self.protected))
         self.assertTrue(result.stdout, result.stderr)
@@ -127,6 +135,33 @@ class TargetWorkflowTests(TargetFixture):
     @staticmethod
     def jsonl(path):
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_placement_repeat_keeps_target_unbound(self):
+        run = "placement-repeat"
+        self.run_cli("start", run)
+        self.terminal(run)
+        result = self.run_cli("status", run, code=2)
+        self.assertFalse(result["accepted"])
+        self.assertEqual(result["placement"]["signal"], "misplaced_model")
+        self.assertEqual(result["actions_remaining"], 0)
+        self.assertEqual(list(self.bridge_state.iterdir()), [])
+        self.assertNotIn("target", json.loads((self.protected / "runs" / run / "run.json").read_text()))
+
+    def test_placement_repair_only_submits_corrected_target(self):
+        run = "placement"
+        self.run_cli("start", run)
+        self.terminal(run)
+        result = self.run_cli("status", run)
+        self.assertTrue(result["accepted"], result)
+        directory = self.protected / "runs" / run
+        attempts = json.loads((directory / "attempts.json").read_text())
+        job, = attempts["jobs"].values()
+        self.assertEqual(job["candidate_id"], result["current_candidate"]["candidate_id"])
+        snapshot = self.bridge_state / job["key"] / "snapshot"
+        self.assertTrue((snapshot / "model/implementation.py").is_file())
+        self.assertFalse((snapshot / "data/wrong.py").exists())
+        self.assertEqual(self.jsonl(directory / "goals.jsonl"),
+                         ["adaptation-goal", "adaptation-goal", "precision-goal"])
 
     def test_numeric_failure_repairs_with_protected_target(self):
         run = "target-repair"

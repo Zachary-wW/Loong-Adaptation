@@ -13,7 +13,7 @@ from task import TaskError
 from task.runner import decode_json
 from task.schema import canonical, digest, require
 
-from .demo import examples
+from .demo import examples, placement_examples
 from .distill import distill
 from .skill import build
 from .harvest import harvest
@@ -141,7 +141,7 @@ def execute(args):
         report = verify(args.directory)
     else:
         if args.cmd == "demo":
-            rows = examples()
+            rows = placement_examples() if args.placement else examples()
         elif args.cases.is_dir():
             rows = [load(path) for path in sorted(args.cases.glob("*.json"))]
         else:
@@ -164,6 +164,8 @@ def main(argv=None):
         p = commands.add_parser(name)
         if name == "run":
             p.add_argument("--cases", type=Path, required=True, help="case array or directory of reviewed cases")
+        else:
+            p.add_argument("--placement", action="store_true", help="inject code placement faults")
         p.add_argument("--output", type=Path, required=True)
         p.add_argument("--baseline", type=Path)
         p.add_argument("--candidate", type=Path, help="compare a fixed proposal instead of fitting")
