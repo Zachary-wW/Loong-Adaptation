@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- GigaBrain 0.7 split Trainer 通过单文件采集包记录实际训练样本、同步 backward 标量和已完成的 optimizer 更新。升级时用 `package_target_collector.py` 生成新的单文件采集包，并用新文件及其 SHA-256 重新绑定 TARGET collector。旧布局继续使用候选 launcher 和原生 rank 观测接口。CPU 回归覆盖打包、启动参数和观测逻辑。真实 GPU 训练、正式隔离和独立 Judge 验收仍需实跑验证。
+
 - 显式配置 CPU fixture sandbox 时，Judge 使用既有隔离参数预检 Linux namespace。预检与 collector 共用原有墙钟预算，隔离环境不可用时返回 `CPU sandbox unavailable`。
 
 - 支持核对失败与最终快照、归纳排查动作草稿、按复核摘要批量导入训练样本，并从回归通过的策略生成可审阅的训练 Skill 补丁。默认离线运行。
