@@ -51,8 +51,8 @@ class NativeEvidenceTests(unittest.TestCase):
             lr_scheduler_type=Profile.COSINE, lr_scheduler_kwargs={}, warmup_ratio=0.09,
         )
         self.records = (
-            StepObservation(0, ("episode:19:frame:4", "episode:7:frame:1"), 0.9, 0.625),
-            StepObservation(1, ("episode:19:frame:4", "episode:2:frame:8"), 0.8, 0.375),
+            StepObservation(0, ("episode:19:frame:4", "episode:7:frame:1"), 0.625, 0.625),
+            StepObservation(1, ("episode:19:frame:4", "episode:2:frame:8"), 0.375, 0.375),
         )
         self.assets = {
             name: hashlib.sha256(name.encode()).hexdigest() for name in ("weights", "dataset")
@@ -122,6 +122,17 @@ class NativeEvidenceTests(unittest.TestCase):
         for records, reason in cases:
             with self.subTest(reason=reason):
                 with self.assertRaisesRegex(ValueError, reason):
+                    self.write(records=records)
+                self.assertEqual(self.snapshot(), self.logs)
+
+    def test_rejects_invalid_or_conflicting_compute_loss_without_output(self):
+        first, second = self.records
+        for loss in (float("nan"), float("inf"), True, 0.37500000000000006):
+            with self.subTest(compute_loss=loss):
+                records = (first, replace(second, compute_loss=loss))
+                with self.assertRaisesRegex(ValueError, "step 1.*compute_loss"):
+                    infer_training(self.args, records)
+                with self.assertRaisesRegex(ValueError, "step 1.*compute_loss"):
                     self.write(records=records)
                 self.assertEqual(self.snapshot(), self.logs)
 

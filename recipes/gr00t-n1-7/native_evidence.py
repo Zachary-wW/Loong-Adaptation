@@ -79,7 +79,11 @@ def infer_training(training_args, records):
             not isinstance(sample, str) or not sample.strip() for sample in ids
         ):
             raise ValueError(f"step {step} requires {batch_size} ordered sample IDs")
-        _number(f"step {step} total_loss", record.total_loss)
+        for name, loss in (("compute_loss", record.compute_loss), ("total_loss", record.total_loss)):
+            if type(loss) is not float or not math.isfinite(loss):
+                raise ValueError(f"step {step}: {name} must be a finite floating-point scalar")
+        if record.total_loss != record.compute_loss:
+            raise ValueError(f"step {step}: total_loss differs from compute_loss")
         samples.extend(ids)
         steps += 1
     if not 0 < steps <= max_steps:

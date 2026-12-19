@@ -31,6 +31,6 @@ write_native_evidence(
 
 此接口对应原生 optimizer 和 scheduler 的构建路径。自定义 optimizer 参数、DeepSpeed、FSDP 和自定义 scheduler kwargs 超出该 profile。用回调结束短窗口时，保留原生 Trainer `max_steps` 和 warmup 设置。
 
-写入前，命令核对连续且完整的 step、每批 ID 数量、整个样本顺序、冻结参数和资产摘要。`metrics.jsonl` 的 `total_loss` 取 `StepObservation.total_loss`，即原生 `accelerator.backward` 的实参。完成后，`effective.json` 记录实际训练配置与资产摘要，`samples.json` 记录同次实际消费的样本顺序。
+写入前，命令核对连续且完整的 step、每批 ID 数量、整个样本顺序、冻结参数和资产摘要。在梯度累积为 1 的原生路径中，每步的 `compute_loss` 与 `total_loss` 都必须是有限浮点标量，且数值精确相等。`metrics.jsonl` 的 `total_loss` 取 `StepObservation.total_loss`，即原生 `accelerator.backward` 的实参。完成后，`effective.json` 记录实际训练配置与资产摘要，`samples.json` 记录同次实际消费的样本顺序。
 
 写入先在输出目录内暂存，最终文件以独占方式发布。目标已存在或发布失败时回滚本次创建的产物，保留 runner 日志和已有文件。Task runner 在观测入口成功退出后独立核验这些原始产物。
