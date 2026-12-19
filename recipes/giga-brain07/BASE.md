@@ -25,6 +25,16 @@ The planner checks the precision plan before writing any of the four JSON files.
 
 Use [GPU discovery](../../task/README.md#discover-idle-gpus) to obtain a sized allocation matching the planned world size. For a preassigned worker, replace `--allocation` with `--devices "$allocated_indices" --min-free-memory-mib "$minimum_mib"`. The indices are comma-separated in rank order. Never use GPU ordinals from the reference script as a resource reservation.
 
+### Plan a native rebuild for shared weights
+
+If the native Trainer reports that the PaliGemma head and embedding weights are not tied, add `--explicit-next-token-prediction` to the planner command and choose a fresh output directory. The option requires `models` to contain only `pretrained`, with the exact owner checkpoint path. That checkpoint must contain a regular `config.json` with an explicit JSON boolean `true` for `enable_next_token_prediction`. The planner rejects symlinked config files, duplicate JSON keys, and unverified values before it writes the plans.
+
+The planner adds `models.enable_next_token_prediction` to `precision.json` and `performance.json`. `reference.json` still records the original settings. `audit.json` records the resolved checkpoint config path and SHA-256 under `sources_sha256`, the override under `changes`, and the reason under `override_reasons`.
+
+The extra key selects the native Trainer's `process_model` path. The Trainer rebuilds the model and copies the checkpoint weights into the new parameters so the head and embeddings share storage. The rebuild uses additional memory and consumes initialization RNG. The native copy can retain initialized values when tensor shapes differ. Check weight keys, shapes, and values for the confirmed checkpoint.
+
+Have the task owner confirm the derived config and checkpoint digest before using the new input. Verify the checkpoint config against the audit and keep the checkpoint read-only. Collect a new sample plan, bind a new task, and run Prepare into a fresh freeze directory after GPU authorization. During the authorized run, recheck pre-forward RNG, the actual first batch's sample IDs and input tensors, the scalar passed to backward, and optimizer updates.
+
 ## Check the CPU path and bind the task
 
 Run the CPU fixture suite in the container. This command does not request a GPU or run official training:

@@ -277,12 +277,14 @@ print(json.dumps({
             calls["sync"] += 1
             self.assertIs(data, config["dataloaders"]["train"])
             self.assertIs(model, config["models"])
+            self.assertIs(model["enable_next_token_prediction"], True)
 
         native_module._sync_state_input_config = sync_state_input_config
         config = valid_config()
         config["launch"]["gpu_ids"] = [3, 7]
         config["train"]["max_steps"] = 2
         config["dataloaders"]["train"]["batch_size_per_gpu"] = 2
+        config["models"]["enable_next_token_prediction"] = True
         giga_train = ModuleType("giga_train")
         giga_train.load_config = lambda path: config
         fake_torch = ModuleType("torch")
