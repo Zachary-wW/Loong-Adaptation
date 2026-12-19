@@ -48,7 +48,8 @@ class PrepareConfigTests(unittest.TestCase):
                 --modality_config_path "$modality" --num_gpus "$NUM_GPUS" \
                 --max_steps "${MAX_STEPS:-27}" "${@:2}"
         """)
-        self.write("gr00t/__init__.py", "")
+        for package in ("gr00t", "gr00t/configs", "gr00t/configs/data"):
+            self.write(f"{package}/__init__.py", "")
         self.write("gr00t/configs/data/embodiment_configs.py", """
             MODALITY_CONFIGS = {"stock": {}}
         """)
@@ -224,6 +225,55 @@ raise SystemExit(main())
         self.assertEqual(source["cli_sources"]["max_steps"], "launcher_env:MAX_STEPS")
         self.assertEqual(source["cli_sources"]["gradient_accumulation_steps"], "extra_argv")
         self.assertEqual(source["source_sha256"][str(self.launcher.resolve())], self.launcher_digest)
+
+    def test_provenance_ignores_unrelated_dynamic_modules(self):
+        unrelated = self.write("unrelated.py", "# unrelated fixture source")
+        with self.modality.open("a", encoding="utf-8") as file:
+            file.write(textwrap.dedent(f"""
+                import sys
+                from types import ModuleType
+
+                class DynamicProxy:
+                    def __getattr__(self, name):
+                        raise AssertionError("unrelated proxy attribute was accessed")
+
+                ops = ModuleType("fixture_dependency.ops")
+                ops.__file__ = "_ops.py"
+                sys.modules[ops.__name__] = ops
+                sys.modules["fixture_dependency.proxy"] = DynamicProxy()
+                other = ModuleType("fixture_dependency.other")
+                other.__file__ = {str(unrelated)!r}
+                sys.modules[other.__name__] = other
+            """))
+
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        files = self.load("provenance.json")["source_sha256"]
+        self.assertNotIn(str(unrelated.resolve()), files)
+        self.assertIn(str(self.modality.resolve()), files)
+        self.assertIn(str((self.upstream / "gr00t/configs/data/embodiment_configs.py").resolve()), files)
+
+    def test_provenance_refuses_unverifiable_gr00t_sources(self):
+        original = self.modality.read_text(encoding="utf-8")
+        outside = self.root / "outside.py"
+        outside.write_text("# source outside the checkout", encoding="utf-8")
+        cases = (
+            (None, "has no absolute source file"),
+            (str(self.upstream / "gr00t/missing.py"), "missing.py"),
+            (str(outside), "loaded outside the supplied root"),
+        )
+        for index, (filename, reason) in enumerate(cases):
+            with self.subTest(filename=filename):
+                self.output = self.root / f"rejected-source-{index}"
+                self.modality.write_text(original + textwrap.dedent(f"""
+                    import sys
+                    from types import ModuleType
+
+                    extra = ModuleType("gr00t.extra")
+                    extra.__file__ = {filename!r}
+                    sys.modules[extra.__name__] = extra
+                """), encoding="utf-8")
+                self.assert_refused(self.run_cli(), reason)
 
     def test_exported_modality_is_a_preflight_input(self):
         result = self.run_cli()

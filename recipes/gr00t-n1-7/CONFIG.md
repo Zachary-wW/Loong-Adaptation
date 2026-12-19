@@ -24,6 +24,6 @@ python3 -B recipes/gr00t-n1-7/preflight.py \
 
 - `modality.json` 保存原生 `Config.validate()` 后选定的模态配置，可直接传给预检。
 - `config.json` 保存训练、数据和模型配置。摘要按此版本的 Trainer 入口计算每卡 batch 和累积后的有效 batch。
-- `provenance.json` 保存实际入口 argv、同次必填输入下的脚本默认 argv、原生 CLI 默认值与生效值、显式覆盖来源、配置 dataclass 默认值、源码摘要和 Python 包版本。
+- `provenance.json` 保存实际入口 argv、同次必填输入下的脚本默认 argv、原生 CLI 默认值与生效值、显式覆盖来源、配置 dataclass 默认值、入口、已加载的 `gr00t` 源码和指定模态文件的摘要，以及 Python 包版本。
 
 命令只把摘要匹配的上游 Bash 字节传给 Bash。它在单卡分支截获 `exec python` 的参数，随后用同一 Python 环境执行受检原生入口，把 `experiment.run` 替换为仅校验和采集配置的函数。配置进程隐藏 CUDA 和 HIP 设备，禁用 W&B、Hugging Face 在线模式和 Albumentations 版本查询。Python 审计钩子拒绝连接、名称解析和进程启动。urllib3 的 IPv6 loopback 探测收到 `EAFNOSUPPORT`，不会绑定端口。原生依赖和模态文件仍属于可信代码。Pod 侧负责设备挂载和原生扩展的网络隔离。导出值对应加载权重、数据工厂和 Trainer 初始化之前。

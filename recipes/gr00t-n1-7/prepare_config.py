@@ -117,6 +117,13 @@ def offline_audit(attempts):
     sys.addaudithook(audit)
 
 
+def module_source(name, module):
+    filename = vars(module).get("__file__") if type(module) is ModuleType else None
+    if not isinstance(filename, str) or not Path(filename).is_absolute():
+        raise ValueError(f"configuration module has no absolute source file: {name}")
+    return Path(filename).resolve()
+
+
 def native_config(root, entry, argv, inputs, home):
     modality = Path(inputs["modality_config_path"])
     os.environ.clear()
@@ -143,8 +150,7 @@ def native_config(root, entry, argv, inputs, home):
         tag, = (dataset.embodiment_tag for dataset in config.data.datasets)
         if tag in registered_before:
             raise ValueError(f"embodiment {tag!r} was already registered before loading the modality file")
-        module = sys.modules.get(modality.stem)
-        if module is None or Path(module.__file__).resolve() != modality:
+        if module_source(modality.stem, sys.modules.get(modality.stem)) != modality:
             raise ValueError("the requested modality module was not loaded")
         if config.training.num_gpus != 1 or config.training.use_wandb:
             raise ValueError("native configuration must use one logical GPU with W&B disabled")
@@ -207,24 +213,24 @@ def native_config(root, entry, argv, inputs, home):
         pass
     if attempts:
         raise ValueError(f"offline preparation blocked {attempts[0]}")
-    if not result or not parsed:
+    if not result or not parsed or sys.modules.get(RUN_MODULE) is not stub:
         raise ValueError("native entry did not reach the validated run boundary")
     return result, parsed
 
 
-def sources(root, modality_dir, initial):
-    for name, module in tuple(sys.modules.items()):
-        filename = getattr(module, "__file__", None)
-        if not filename:
-            continue
-        path = Path(filename).resolve()
-        if (name == "gr00t" or name.startswith("gr00t.")) and not path.is_relative_to(root):
-            raise ValueError(f"upstream module loaded outside the supplied root: {name}")
-        if path not in initial and (path.is_relative_to(root) or path.is_relative_to(modality_dir)):
-            initial[path] = sha256(path.read_bytes())
+def sources(root, initial):
     if any(sha256(path.read_bytes()) != digest for path, digest in initial.items()):
         raise ValueError("a configuration source changed during capture")
-    return {str(path): digest for path, digest in initial.items()}
+    checked = dict(initial)
+    for name, module in tuple(sys.modules.items()):
+        if name == RUN_MODULE or not (name == "gr00t" or name.startswith("gr00t.")):
+            continue
+        path = module_source(name, module)
+        if not path.is_relative_to(root):
+            raise ValueError(f"upstream module loaded outside the supplied root: {name}")
+        if path not in checked:
+            checked[path] = sha256(path.read_bytes())
+    return {str(path): digest for path, digest in checked.items()}
 
 
 def serialize(value):
@@ -311,7 +317,7 @@ def prepare(args):
             "native_cli_defaults": parsed["defaults"],
             "cli_sources": cli_sources,
             "config_dataclass_defaults": result["config_dataclass_defaults"],
-            "source_sha256": sources(root, modality.parent, initial),
+            "source_sha256": sources(root, initial),
             "python": sys.version,
             "package_versions": package_versions(),
         }
