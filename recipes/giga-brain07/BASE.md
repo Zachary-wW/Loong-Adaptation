@@ -68,6 +68,8 @@ PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
 
 Expect `SAMPLE_PLAN_WRITTEN` and `BOUND_TASK_WRITTEN`. If the CUDA toolkit lives outside `/usr/local/cuda`, pass `--cuda-include` to the binder. The binder checks toolkit files but does not start CUDA. On an error, stop and keep the logs. Do not substitute fixture IDs or reuse a partial stage.
 
+The sampler sets `OMP_NUM_THREADS` and `MKL_NUM_THREADS` before importing native code. Both use the native FSDP2 launcher's two threads per process. The binder records these settings in `base_launch.env`, and the staged launcher passes the same count to Accelerate via `--num_cpu_threads_per_process`. The TARGET collector reads the frozen settings.
+
 ## Stop for GPU authorization
 
 CPU checks do not establish the official BASE result. Before the first GPU run, inspect the container's native sources and config. Check all ranks’ sampler setup, native `cur_step - 1` at backward, the scalar passed to backward as `total_loss`, the post-call optimizer skip flag, scheduler progress and zero-grad order, and the attempt-local checkpoint policy. On the authorized run, confirm that FSDP2 delivers the same first-window IDs as the CPU planner. The CPU doubles test these assumptions but cannot confirm the installed upstream behavior.

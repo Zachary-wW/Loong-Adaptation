@@ -669,6 +669,12 @@ cuda = SimpleNamespace(is_available=lambda: False)
         for flag, value in (("--fsdp_version", "2"), ("--num_processes", "1"), ("--gpu_ids", "3")):
             self.assertEqual(command[command.index(flag) + 1], value)
         self.assertEqual(command[-len(args):], args)
+        thread_flag = command[command.index("--num_cpu_threads_per_process") + 1]
+        self.assertEqual(thread_flag, "2")
+        self.assertEqual(
+            tuple(launch["env"].get(key) for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS")),
+            (thread_flag, thread_flag),
+        )
         self.assertIn("/usr/sbin", launch["env"]["PATH"].split(os.pathsep))
         stage = next(item for item in task["base_paths"] if item["path"] == str(launcher.parent))
         self.assertEqual(stage["sha256"], fingerprint(launcher.parent))

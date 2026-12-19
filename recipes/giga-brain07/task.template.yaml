@@ -75,6 +75,8 @@ base_launch:
   args: null
   env:
     CUDA_VISIBLE_DEVICES: null
+    OMP_NUM_THREADS: null
+    MKL_NUM_THREADS: null
   timeout_seconds: null
   artifacts: [checkpoint.json, native-observation.json]
 

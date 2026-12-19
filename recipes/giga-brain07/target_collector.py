@@ -314,6 +314,18 @@ def _schedule(contract: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _cpu_thread_environment(contract: dict[str, Any]) -> dict[str, str]:
+    launch = _mapping(contract.get("base_launch"), "base_launch")
+    env = _mapping(launch.get("env"), "base_launch.env")
+    threads = env.get("OMP_NUM_THREADS")
+    if (not isinstance(threads, str) or not re.fullmatch(r"[1-9][0-9]*", threads)
+            or env.get("MKL_NUM_THREADS") != threads):
+        raise CollectorError(
+            "base_launch.env must bind matching positive OMP_NUM_THREADS and MKL_NUM_THREADS"
+        )
+    return {"OMP_NUM_THREADS": threads, "MKL_NUM_THREADS": threads}
+
+
 def _validate_contract(contract: dict[str, Any]) -> None:
     _assets(contract)
     _asset_paths(contract)
@@ -378,7 +390,7 @@ def _split_layout(snapshot: Path) -> bool:
     return (snapshot / "loongforge/models/embodied/registry.py").is_file()
 
 
-def _bootstrap(snapshot: Path) -> dict[str, Any]:
+def _bootstrap(snapshot: Path, thread_env: dict[str, str]) -> dict[str, Any]:
     snapshot = snapshot.resolve()
     if not snapshot.is_dir():
         raise CollectorError(f"snapshot directory does not exist: {snapshot}")
@@ -392,6 +404,11 @@ def _bootstrap(snapshot: Path) -> dict[str, Any]:
                 f"{existing_file}"
             )
 
+    os.environ.update(thread_env)
+    import torch
+
+    torch.set_num_threads(int(thread_env["OMP_NUM_THREADS"]))
+
     sys.path.insert(0, str(snapshot))
     import loongforge
 
@@ -400,10 +417,6 @@ def _bootstrap(snapshot: Path) -> dict[str, Any]:
         raise CollectorError(
             f"loongforge resolved outside the snapshot: {source} (snapshot {snapshot})"
         )
-
-    import torch
-
-    torch.set_num_threads(8)
 
     if _split_layout(snapshot):
         from loongforge.data.embodied.dataloader import build_dataloader
@@ -568,7 +581,7 @@ def _native_arguments(
 def _native_context(
     contract: dict[str, Any], snapshot: Path, work_dir: Path
 ) -> _NativeContext:
-    modules = _bootstrap(snapshot)
+    modules = _bootstrap(snapshot, _cpu_thread_environment(contract))
     work_dir.mkdir(parents=True, exist_ok=True)
 
     split = _split_layout(snapshot)
@@ -842,6 +855,7 @@ def _training_environment(
         )
 
     env = {
+        **_cpu_thread_environment(contract),
         # Triton's CUDA backend shells out to ptxas at JIT time.  Keep the
         # standard CUDA/NVIDIA tool locations on PATH so the training child can
         # find it; /usr/local/nvidia/bin is harmless when absent.

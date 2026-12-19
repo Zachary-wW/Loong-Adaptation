@@ -99,6 +99,10 @@ MODELADAPTER_PYTHON="$base_python" scripts/run.sh preflight \
 
 数值采集不再把冻结任务中的样本计划、训练参数或日志文本当作观测证据。[`target_collector.py`](target_collector.py) 的 `numerics` 检查会读取每个 rank 的运行时观测文件，严格核对 rank/world size、每一步消耗的样本 ID、生效训练参数、资产摘要和第 0 步到第 `steps - 1` 步的 optimizer 完成记录。任一步、任一 rank 缺失或漂移都会阻止 `samples.json`、`effective.json` 和 `metrics.jsonl` 发布；`train.log`、`metrics.jsonl` 或舍入后的 loss 日志不能作为回退来源。
 
+TARGET 的 Functional 与 Data 检查在导入候选之前应用冻结的 `OMP_NUM_THREADS` 和 `MKL_NUM_THREADS`，并设置 PyTorch CPU intra-op 线程数。Numerics 把相同的变量传给训练启动进程，由 torchrun 或旧版 launcher 传给训练 rank。线程数沿用 [BASE 原生启动器](launch_fsdp2.py) 的每进程 2 线程设置。
+
+升级时重新采样并绑定，待授权后用 Prepare 生成新冻结。用新路径打包采集器并将新 SHA-256 绑定到 TARGET。旧冻结继续使用其原有绑定和证据。缺少两项线程设置的旧冻结无法直接用于新版采集器。
+
 ### Split Trainer
 
 由可信 Runtime 在准备 TARGET 绑定时从已审查的配方生成采集包。指定全新的输出文件，计算整个文件的 SHA-256，将路径和摘要填入 TARGET 绑定的 `collector`。如 Judge 运行记录要求文件名为 `collector.py`，可直接用该名称打包。Python 按文件内容加载 zipapp。
