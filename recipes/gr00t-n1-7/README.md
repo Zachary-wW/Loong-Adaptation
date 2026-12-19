@@ -1,16 +1,43 @@
 # GR00T N1.7 配方
 
-本配方提供原生配置提取、单个 LeRobot 数据集的 CPU 元数据预检、单 rank 样本顺序计划，以及样本 ID 和原生 BASE loss 的观测接口。观测接口面向从 step 0 开始、梯度累积为 1 的单 rank 窗口，返回内存记录。BASE 和 TARGET 训练入口、正式任务绑定及受保护产物发布仍待接入。当前尚无实际训练或正式验收结果。
+本配方面向单 LeRobot 数据集、单 rank、从 step 0 开始且梯度累积为 1 的原生训练窗口。配置提取、统计预检、样本计划、样本与 loss 观测及 BASE 产物导出均有独立接口。样本计划和原生入口须随各自增量进入同一受审代码包，才能完成绑定。当前没有实际 BASE 或 TARGET 训练结果，正式验收为 `NOT_PROVEN`。
 
 ## 准备顺序
 
-1. 按[原生配置提取](CONFIG.md)自动导出生效配置。
-2. 用导出的 `modality.json` [检查数据集](#检查数据集)。原始相对统计含有 `__fingerprints__` 时，按需生成审查副本。
-3. 在独立 CPU 诊断进程中用原生数据工厂构造数据集，再生成[样本顺序计划](SAMPLES.md)。计划给出每步预期的有序样本 ID。
-4. 按[样本身份与批次拆分](IDENTITY.md)装配数据集和 collator，把实际提取的样本 ID 随批次送至 `training_step`。在调用模型前拆出 ID，并按计划核对批内顺序。
-5. 按[原生 BASE 观测接口](BASE.md)装配调用方构造的 Trainer，核对实际样本 ID，并观测原生动作头的掩码归约与传给 `accelerator.backward` 的 loss。完整窗口核对成功后可读取逐步记录。
+1. 按[原生配置提取](CONFIG.md)生成配置目录。导出时使用随后要绑定的原生参考、checkpoint 和数据集。模态 Python 文件应是参考树内受审的文件。保留 `config.json`、`modality.json`、`provenance.json`，供计划和入口核对原生参数、路径与来源。
+2. 用导出的 `modality.json` [检查数据集](#检查数据集)。原始相对统计含有 `__fingerprints__` 时，生成审查副本并由任务所有者批准派生目录。[临时数据集视图](DATASET.md)让原生工厂只回写私有元数据，载荷依赖操作者的只读挂载。
+3. 按[计划命令](PLAN.md)用 `plan_samples.py` 在原生 Python 环境生成 CPU 样本计划。传入同一个配置目录、数据集、批准的派生目录（若有）及窗口步数，输出到输入之外的全新文件。把输出的 `sample_ids_by_rank` 原序填入 `training.sample_ids_by_rank`，保留重复 ID。计划仅给出期望顺序。[采样与 ID 约定](SAMPLES.md)
+4. 依下文准备 Task 绑定。原生入口按[启动说明](LAUNCH.md)使用[样本身份](IDENTITY.md)和[原生训练观测窗口](WINDOW.md)，在训练调用中核对实际样本。窗口结束后通过 [BASE 观测接口](BASE.md)取得记录，按[产物规则](EVIDENCE.md)导出。
 
-构建原生处理器时，须在独立工作目录中通过操作者提供的只读映射，使 `nvidia/Cosmos-Reason2-2B` 按原生模型名离线解析。原生 `DatasetFactory.build()` 会回写统计缓存，复验时须使用可写的私有元数据副本。
+## 准备最窄 Task 绑定
+
+### 首次检查
+
+从 Loong-Adaptation 控制仓库运行 `python3 -m goal inspect --input "$OWNER_INPUT" --output "$INSPECTION"`。按[新模型接入指南](../../docs/onboarding.md#2-只读检查)查看 `questions.yaml` 和 `analysis.template.yaml`。以下值写入本次 owner 输入，训练范围填写 `scope: train`。
+
+| 字段 | 本配方所需输入 |
+| --- | --- |
+| `base_paths` | 合包布局使用两个受信只读目录。一个是保留 `task/` 和 `recipes/gr00t-n1-7/*.py` 布局的最小执行包，含已审阅的两个入口、不含测试、凭据、资产或运行输出。另一个是与配置来源一致的原生 Isaac-GR00T 参考根目录。不要绑定整个 Loong-Adaptation 仓库。 |
+| `ckpt`、`datasets`、`tokenizer` | 各用已批准的本地只读目录。只给一个数据集，inspection 会生成 `checkpoint`、`dataset`、`tokenizer` 三个资产名。这里的 `tokenizer` 指可离线读取的 `nvidia/Cosmos-Reason2-2B` 处理器目录。 |
+| `training_config` 或 `config` | 指向 `prepare_config.py` 的整个输出目录。inspection 将此路径带入分析模板的 `assets.config`。 |
+| `base_env`、`target_env` | 各自的实际 Python 可执行文件。分析阶段还须补齐版本和环境 manifest。 |
+| `transplant_path`、`landing_dir`、`write_paths` | 目标工作区和 owner 授权的落点及写入范围。落点须落在授权写路径内。若任务使用 `placement`，也由 owner 在检查时提供。 |
+
+[启动说明](LAUNCH.md)的三目录拆分示例与这里的两目录合包任选一种。入口、cwd、`PYTHONPATH` 和 `base_paths` 列表须按所选布局一致填写。
+
+绑定的目录树只接受普通文件和目录。Task 指纹会拒绝树内的符号链接和特殊文件，所以 Hugging Face 缓存中的符号链接快照与包含载荷链接的临时数据集视图均不能作为冻结资产。由操作者提供对应的只读实目录。冻结绑定指向原数据集，工厂临时视图在执行时创建。
+
+`goal formulate` 继承 inspection 的 `base_paths`，校验原路径、顺序和摘要。漏掉执行包或原生参考时，补齐 owner 输入后重新检查。更新代码包或授权写入范围也要重新检查。
+
+### 完成分析与预检
+
+- 保留检查得到的 `checkpoint`、`dataset`、`tokenizer`。将完整导出目录绑定为 `assets.config`。有批准的派生统计时再添加 `assets.derived_stats`，指向同时含 `relative_stats.json` 和 `provenance.json` 的目录。入口只接收这四个目录资产和该可选派生目录。样本计划的有序 ID 进入训练字段。
+- `base_launch.args` 用参数数组 `["--output-dir", "{output_dir}"]`。采用合包布局时，`base_launch.entrypoint` 指向执行包里的 `recipes/gr00t-n1-7/launch_native.py`，`cwd` 可用执行包根目录。`env.PYTHONPATH` 加入 `task/` 的绝对父目录，使入口可导入 `task`。入口、cwd 和 `PYTHONPATH` 的每个条目均须落在已绑定的 `base_paths` 中。仅使用标准产物时，必填的 `base_launch.artifacts` 填空数组。
+- Task runner 用 `base_env.python` 启动入口，设置 `MODELADAPTER_CONTRACT`，并把每次已创建的独占尝试目录传给 `{output_dir}`。[原生入口](LAUNCH.md)在尝试目录内准备私有工作目录和只读 tokenizer 映射，按原生模型名离线解析。原生输出放在尝试目录的 `native/` 下，runner 直接在尝试目录核对 `effective.json`、`samples.json` 和 `metrics.jsonl`。
+- 按同一原生配置和样本计划填写 `training`。窗口从 step 0 开始，单 rank、梯度累积 1，使用正数 `fork` worker、原生 `adamw_torch` 与 `cosine`。窗口步数与调度总步数分别记录，保留原生 warmup 和调度。[窗口约束](WINDOW.md) · [训练字段与产物](EVIDENCE.md)
+- `total_loss` 是原生 BASE 的唯一必需指标，值取传给 `accelerator.backward` 的实参。owner 还须确认 BASE/TARGET 重复次数、绝对差阈值及是否包含边界、GPU 和显存下限、超时、累计预算、回修次数和清理路径。落点、预算与阈值按 M02 单独批准。正式 BASE 路径须在 `base_launch.env.CUDA_VISIBLE_DEVICES` 显式选择获批的单卡。
+
+解答阻塞问题后，运行 `python3 -m goal formulate --inspection "$INSPECTION" --analysis "$ANALYSIS" --output "$FORMULATION"`。owner 审阅生成的 `task.yaml` 后，可用 `python3 -m task preflight --task "$FORMULATION/task.yaml" --output "$FROZEN_DIR"` 校验。各输出路径须为输入之外的全新位置。契约生成和预检属于准备阶段，真实 BASE 由另行批准的 Task Prepare 执行。TARGET 仍为 `pending_candidate`，候选入口、受保护的 TARGET 绑定和正式验收均待完成。[Task 接口](../../task/README.md) · [验收协议](../../docs/contracts.md)
 
 ## 检查数据集
 
