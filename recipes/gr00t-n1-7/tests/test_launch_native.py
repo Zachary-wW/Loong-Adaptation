@@ -271,6 +271,46 @@ run(configure(tyro.cli(None)))
                          [0.5, 0.25])
         self.assertEqual((self.assets["dataset"] / "meta/tasks.jsonl").read_text(), "original\n")
 
+    def test_gpu_contract_rejects_cpu_trainer_before_use(self):
+        self.contract["budget"]["gpus"] = 1
+        self.args.device = SimpleNamespace(type="cpu")
+        self.args.n_gpu = 0
+        with self.assertRaisesRegex(ValueError, "CUDA.*n_gpu=1"):
+            self.launch()
+        self.assertNotIn("native run", self.events)
+        self.assertFalse((self.output / "effective.json").exists())
+
+    def test_gpu_contract_rejects_device_count_and_type_mismatches(self):
+        self.contract["budget"]["gpus"] = 1
+        for index, (kind, count) in enumerate((("cuda", 0), ("cuda", 2), ("cpu", 1), ("mps", 1))):
+            with self.subTest(device=kind, n_gpu=count):
+                self.output = self.root / f"device-{index}"
+                self.output.mkdir()
+                self.events.clear()
+                self.args.device = SimpleNamespace(type=kind)
+                self.args.n_gpu = count
+                with self.assertRaisesRegex(ValueError, "CUDA.*n_gpu=1"):
+                    self.launch()
+                self.assertNotIn("native run", self.events)
+                self.assertFalse((self.output / "effective.json").exists())
+
+    def test_gpu_contract_rejects_multiple_reserved_devices(self):
+        self.contract["budget"]["gpus"] = 2
+        self.args.device = SimpleNamespace(type="cuda")
+        self.args.n_gpu = 2
+        with self.assertRaisesRegex(ValueError, "single GPU"):
+            self.launch()
+        self.assertEqual(self.events, [])
+        self.assertFalse((self.output / "effective.json").exists())
+
+    def test_gpu_contract_accepts_one_cuda_device(self):
+        self.contract["budget"]["gpus"] = 1
+        self.args.device = SimpleNamespace(type="cuda")
+        self.args.n_gpu = 1
+        self.launch()
+        self.assertIn("native run", self.events)
+        self.assertTrue((self.output / "effective.json").is_file())
+
     def test_rejects_legacy_processor_binding_alongside_tokenizer(self):
         self.assets["processor"] = self.assets["tokenizer"]
         with self.assertRaisesRegex(ValueError, "unexpected BASE asset names"):
