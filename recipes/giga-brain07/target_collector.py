@@ -30,7 +30,7 @@ import subprocess
 import sys
 import threading
 import traceback
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from zipimport import zipimporter
@@ -779,6 +779,8 @@ def _data(contract: dict[str, Any], snapshot: Path, output: Path, **native_optio
     expected_shape = (micro_batch, ACTION_HORIZON, ACTION_DIM)
     if getattr(context, "split_layout", False) and world_size == 1:
         # Observe the real builder's sampler, transform and collator together.
+        from split_target import _batch_mapping
+
         iterator = iter(context.loader)
         rank_samples = []
         for _ in range(training["steps"] * training["gradient_accumulation_steps"]):
@@ -786,9 +788,7 @@ def _data(contract: dict[str, Any], snapshot: Path, output: Path, **native_optio
                 batch = next(iterator)
             except StopIteration as exc:
                 raise CollectorError("rank 0 dataloader ended before the frozen sample window") from exc
-            if is_dataclass(batch):
-                batch = {field.name: getattr(batch, field.name) for field in fields(batch)}
-            rank_samples.extend(_sample_from_batch(batch, context.torch, expected_shape))
+            rank_samples.extend(_sample_from_batch(_batch_mapping(batch), context.torch, expected_shape))
         if rank_samples != samples["0"]:
             raise CollectorError("rank 0 dataloader samples do not match the frozen sample order")
         _publish_data(context, output, {"0": rank_samples})

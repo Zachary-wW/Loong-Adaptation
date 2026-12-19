@@ -560,11 +560,17 @@ class TargetCollectorDataTest(unittest.TestCase):
         self.assertEqual(GigaBrain07Sampler.ranks, [0, 1])
 
     def test_single_rank_split_uses_built_dataloader_and_its_batches(self):
+        from dataclasses import dataclass
+
         self.context.split_layout = True
         contract = _contract(self.root)
         existing_sampler = self.context.loader.sampler
         datasets = self.context.loader.dataset
         torch = self.context.torch
+
+        @dataclass
+        class PreparedBatch:
+            data: dict
 
         class BuiltLoader:
             sampler = existing_sampler
@@ -572,11 +578,11 @@ class TargetCollectorDataTest(unittest.TestCase):
             def __iter__(self):
                 for index in range(3):
                     item = datasets[index]
-                    yield {
+                    yield PreparedBatch({
                         "action": torch.stack([item["action"]]),
                         "debug_episode_index": [item["debug_episode_index"]],
                         "debug_frame_index": [item["debug_frame_index"]],
-                    }
+                    })
 
         self.context.loader = BuiltLoader()
         output = self.root / "split-single"

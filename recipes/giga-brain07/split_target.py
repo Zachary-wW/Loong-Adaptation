@@ -128,7 +128,10 @@ def _batch_mapping(batch):
     if isinstance(batch, Mapping):
         return batch
     if is_dataclass(batch):
-        return {field.name: getattr(batch, field.name) for field in fields(batch)}
+        values = {field.name: getattr(batch, field.name) for field in fields(batch)}
+        if values.keys() == {"data"} and isinstance(values["data"], Mapping):
+            return values["data"]
+        return values
     raise TargetCaptureError("split Trainer delivered an unsupported batch type")
 
 
