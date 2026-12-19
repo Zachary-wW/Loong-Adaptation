@@ -479,7 +479,8 @@ def _checkpoint_args(contract: dict[str, Any], split_layout: bool) -> list[str]:
 
 def _native_arguments(
     contract: dict[str, Any], output_dir: Path, *, split_layout: bool = False, steps: int = 1,
-    lr_decay_style: str = "giga_warmup_cosine",
+    lr_decay_style: str = "giga_warmup_cosine", data_path_field: str = "data_path",
+    fresh_checkpoint_flag: bool = False,
 ) -> list[str]:
     """Native LoongForge CLI for the frozen contract.
 
@@ -505,6 +506,16 @@ def _native_arguments(
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    data_runtime = []
+    if data_path_field == "data_path":
+        if split_layout:
+            data_runtime.extend(("data.num_workers=0", "data.enable_image_aug=false"))
+        data_runtime.append(f"data.batch_size_per_gpu={micro_batch}")
+    elif split_layout and data_path_field == "dataset_path":
+        # The split schema reads batch size and workers from TrainingArgs.
+        data_runtime.append("data.enable_image_aug=false")
+    else:
+        raise CollectorError("unsupported native dataset config path field")
 
     return [
         "--model-name",
@@ -569,13 +580,13 @@ def _native_arguments(
         "SiglipEncoderLayer,Gemma2DecoderLayerWithExpert",
         "--fsdp-min-param-num",
         "1000000",
-        f"data.data_path={assets['dataset']}",
+        f"data.{data_path_field}={assets['dataset']}",
         f"data.norm_stats_path={assets['norm_stats']}",
         f"data.tokenizer_model_path={assets['tokenizer']}",
         f"data.fast_tokenizer_path={assets['fast_tokenizer']}",
-        *(["data.num_workers=0", "data.enable_image_aug=false"] if split_layout else []),
-        f"data.batch_size_per_gpu={micro_batch}",
-        f"model.pretrained={assets['checkpoint']}",
+        *data_runtime,
+        *(["--pretrained-checkpoint", str(assets["checkpoint"])] if fresh_checkpoint_flag
+          else [f"model.pretrained={assets['checkpoint']}"]),
     ]
 
 

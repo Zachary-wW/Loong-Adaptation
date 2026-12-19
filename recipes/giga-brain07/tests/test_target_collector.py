@@ -277,6 +277,19 @@ class TargetCollectorMappingTest(unittest.TestCase):
             self.contract, self.output, split_layout=True, lr_decay_style="warmup_cosine"
         )
         self.assertEqual(_flag_value(args, "--lr-decay-style"), "warmup_cosine")
+        typed_args = collector._native_arguments(
+            self.contract, self.output, split_layout=True, data_path_field="dataset_path",
+            fresh_checkpoint_flag=True,
+        )
+        dataset = self.contract["assets"]["dataset"]["path"]
+        checkpoint = self.contract["assets"]["checkpoint"]["path"]
+        self.assertIn(f"data.dataset_path={dataset}", typed_args)
+        self.assertIn(f"data.data_path={dataset}", args)
+        self.assertEqual(_flag_value(typed_args, "--pretrained-checkpoint"), checkpoint)
+        self.assertNotIn(f"model.pretrained={checkpoint}", typed_args)
+        self.assertNotIn("--pretrained-checkpoint", args)
+        self.assertNotIn("data.num_workers=0", typed_args)
+        self.assertNotIn("data.batch_size_per_gpu=1", typed_args)
         self.assertEqual(_flag_value(args, "--activation-checkpoint-module-patterns"),
                          "paligemma_with_expert.layers.0,paligemma_with_expert.layers.1")
         with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": ""}), mock.patch.object(

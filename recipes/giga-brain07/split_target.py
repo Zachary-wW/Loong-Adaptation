@@ -51,12 +51,17 @@ def _rank_identity(torch):
     return rank, world_size, local_rank
 
 
-def _runtime_training(trainer, torch, lr_decay_style):
+def _runtime_training(trainer, torch, lr_decay_style, fresh_checkpoint_path):
     args = trainer.training_args
     optimizer, scheduler = trainer.optimizer, trainer.lr_scheduler
-    _require(args.dtype == "float32" and args.distributed_strategy == "fsdp"
-             and args.resume is False and not args.pretrained_checkpoint,
-             "split TARGET capture requires fresh FP32 FSDP with the model-config checkpoint")
+    _require(args.dtype == "float32" and args.distributed_strategy == "fsdp" and args.resume is False,
+             "split TARGET capture requires fresh FP32 FSDP")
+    if fresh_checkpoint_path is None:
+        _require(not args.pretrained_checkpoint, "split TARGET requires the model-config checkpoint")
+    else:
+        _require(args.pretrained_checkpoint == fresh_checkpoint_path
+                 and not getattr(trainer.model_cfg, "pretrained", None),
+                 "split TARGET fresh checkpoint argument differs from its reviewed binding")
     _require(args.optimizer == "AdamW" and type(optimizer) is torch.optim.AdamW
              and args.lr_decay_style == lr_decay_style
              and isinstance(scheduler, torch.optim.lr_scheduler.LambdaLR)
@@ -102,15 +107,17 @@ def _runtime_training(trainer, torch, lr_decay_style):
     }
 
 
-def _runtime_assets(trainer, references):
+def _runtime_assets(trainer, references, fresh_checkpoint_path):
     data = trainer.data_cfg
     loader = trainer.dataloaders["vla"]
-    _require(Path(loader.dataset.root) == Path(data.data_path),
+    data_path = getattr(data, "data_path", None) or getattr(data, "dataset_path", None)
+    _require(data_path and Path(loader.dataset.root) == Path(data_path),
              "native dataset root differs from the parsed data configuration")
     return {
         **references,
         "dataset": loader.dataset.root,
-        "checkpoint": trainer.model_cfg.pretrained,
+        "checkpoint": (trainer.model_cfg.pretrained if fresh_checkpoint_path is None
+                       else trainer.training_args.pretrained_checkpoint),
         "tokenizer": data.tokenizer_model_path,
         "fast_tokenizer": data.fast_tokenizer_path,
         "norm_stats": data.norm_stats_path,
@@ -126,7 +133,8 @@ def _batch_mapping(batch):
 
 
 class _TrainerCapture:
-    def __init__(self, trainer, torch, ranks, references, output, lr_decay_style, observe_update):
+    def __init__(self, trainer, torch, ranks, references, output, lr_decay_style, observe_update,
+                 fresh_checkpoint_path):
         self.trainer = trainer
         self.torch = torch
         self.ranks = ranks
@@ -134,6 +142,7 @@ class _TrainerCapture:
         self.output = output
         self.lr_decay_style = lr_decay_style
         self.observe_update = observe_update
+        self.fresh_checkpoint_path = fresh_checkpoint_path
         self.capture = None
         self.trained = False
         self._entered = False
@@ -161,12 +170,14 @@ class _TrainerCapture:
                          and ctx.device.type == "cuda" and ctx.device.index == local
                          and self.torch.cuda.current_device() == local,
                          "native Trainer rank or device differs from torchrun")
-                training = _runtime_training(trainer, self.torch, self.lr_decay_style)
+                training = _runtime_training(trainer, self.torch, self.lr_decay_style,
+                                             self.fresh_checkpoint_path)
                 _require(training["start_step"] == 0
                          and training["micro_batch_size"] == trainer.training_args.per_device_batch_size,
                          "native Trainer started outside the fresh window or changed its batch size")
                 self.capture = TargetCapture(self.output, training,
-                                             _runtime_assets(trainer, self.references),
+                                             _runtime_assets(trainer, self.references,
+                                                             self.fresh_checkpoint_path),
                                              rank=rank, world_size=world)
                 optimizer = trainer.optimizer
                 native_step = optimizer.step
@@ -263,7 +274,8 @@ class _TrainerCapture:
         return self.capture.finalize()
 
 
-def _run_native(entry, argv, torch, ranks, references, output, lr_decay_style, observe_update):
+def _run_native(entry, argv, torch, ranks, references, output, lr_decay_style, observe_update,
+                fresh_checkpoint_path):
     snapshot = entry.parent.parent
     sys.path.insert(0, str(snapshot))
     old_argv = sys.argv
@@ -283,7 +295,7 @@ def _run_native(entry, argv, torch, ranks, references, output, lr_decay_style, o
                          and type(trainer).__module__ == "loongforge.training.embodied.sft",
                          "native entry did not build the supported split FinetuneTrainer")
                 observed = _TrainerCapture(trainer, torch, ranks, references, output,
-                                           lr_decay_style, observe_update)
+                                           lr_decay_style, observe_update, fresh_checkpoint_path)
                 native_train = trainer.train
 
                 @wraps(native_train)
@@ -307,7 +319,8 @@ def _run_native(entry, argv, torch, ranks, references, output, lr_decay_style, o
         sys.path.remove(str(snapshot))
 
 
-def main(argv=None, *, lr_decay_style="giga_warmup_cosine", observe_update=None):
+def main(argv=None, *, lr_decay_style="giga_warmup_cosine", observe_update=None,
+         fresh_checkpoint_path=None):
     argv = sys.argv[1:] if argv is None else argv
     snapshot = Path(os.environ.get("LOONGFORGE_PATH", ""))
     entry = snapshot / "loongforge/train.py"
@@ -324,5 +337,5 @@ def main(argv=None, *, lr_decay_style="giga_warmup_cosine", observe_update=None)
     import torch
 
     _run_native(entry, argv[1:], torch, _rank_identity(torch), references, output,
-                lr_decay_style, observe_update)
+                lr_decay_style, observe_update, fresh_checkpoint_path)
     return 0
