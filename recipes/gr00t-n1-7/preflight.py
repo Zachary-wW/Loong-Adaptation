@@ -16,6 +16,7 @@ FINGERPRINT_ERROR = (
     "action group and raises KeyError('mean') for the observed fingerprint object"
 )
 COLUMN_DEFAULTS = {"state": "observation.state", "action": "action"}
+EEF_WIDTHS = {"XYZ_ROT6D": 9, "XYZ_ROTVEC": 6}
 
 
 def unique_object(pairs):
@@ -54,13 +55,13 @@ def read_json(path, sources, *, dataset=None, name=None):
     return data
 
 
-def check_array(value, shape, label):
+def array_values(value, shape, label):
     if shape:
         size, *remaining = shape
         if not isinstance(value, list) or len(value) != size:
             raise ValueError(f"{label}: expected array of shape {shape}")
         for index, entry in enumerate(value):
-            check_array(entry, remaining, f"{label}[{index}]")
+            yield from array_values(entry, remaining, f"{label}[{index}]")
         return
     try:
         finite = type(value) in (int, Decimal) and math.isfinite(value)
@@ -68,16 +69,23 @@ def check_array(value, shape, label):
         finite = False
     if not finite:
         raise ValueError(f"{label}: expected a finite number")
+    yield value
 
 
 def check_fields(stats, label, shape=None):
     stats = require_object(stats, label)
     for field in FIELDS:
-        name = f"{label}.{field}"
         if field not in stats:
-            raise ValueError(f"{name}: missing statistic")
-        if shape is not None:
-            check_array(stats[field], shape, name)
+            raise ValueError(f"{label}.{field}: missing statistic")
+    if shape is None:
+        return
+    values = {field: tuple(array_values(stats[field], shape, f"{label}.{field}"))
+              for field in FIELDS}
+    if any(value < 0 for value in values["std"]):
+        raise ValueError(f"{label}.std: expected nonnegative values")
+    for lower, upper in (("min", "max"), ("q01", "q99")):
+        if any(low > high for low, high in zip(values[lower], values[upper])):
+            raise ValueError(f"{label}: {lower} exceeds {upper} at the same array position")
 
 
 def configured_groups(config, modality):
@@ -149,8 +157,14 @@ def relative_shapes(config, state_indices, action_indices, state_widths, action_
                              f"{state_widths[state]} for {state!r}")
         if state_indices[-1] != action_indices[0]:
             raise ValueError(f"{label}: final state delta_indices entry must equal the first action index")
-        if kind == "EEF" and fmt == "DEFAULT":
-            raise ValueError(f"{label}: homogeneous-matrix relative stats are outside this flat-vector check")
+        if kind == "EEF":
+            expected = EEF_WIDTHS.get(fmt)
+            if expected is None:
+                raise ValueError(f"{label}: homogeneous-matrix relative stats are outside this flat-vector check")
+            if width != expected:
+                raise ValueError(f"{label}: EEF {fmt} requires width {expected}, got {width}")
+        elif fmt != "DEFAULT":
+            raise ValueError(f"{label}: relative NON_EEF requires DEFAULT format")
         if key == FINGERPRINTS:
             raise ValueError(f"{label}: reserved relative statistics metadata key")
         shapes[key] = [len(action_indices), width]
@@ -205,9 +219,10 @@ def exact_json(value):
 def write_derived(output, dataset, relative, sources):
     if ".." in output.parts or output.absolute().is_relative_to(dataset):
         raise ValueError("output must be a new directory outside the dataset")
-    destination = output.parent.resolve(strict=True) / output.name
-    if destination.is_relative_to(dataset) or not destination.name:
+    parent = output.parent.resolve(strict=True)
+    if any(ancestor.samefile(dataset) for ancestor in (parent, *parent.parents)):
         raise ValueError("output must be a new directory outside the dataset")
+    destination = parent / output.name
 
     data = (exact_json({key: value for key, value in relative.items() if key != FINGERPRINTS})
             + "\n").encode("utf-8")

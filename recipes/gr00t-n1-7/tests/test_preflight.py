@@ -161,6 +161,31 @@ class PreflightTests(unittest.TestCase):
         self.write_inputs()
         self.assert_refused(self.run_cli(), "delta_indices")
 
+    def test_relative_eef_requires_native_pose_width(self):
+        spec = self.config["action"]["action_configs"][0]
+        for fmt, expected in (("XYZ_ROT6D", 9), ("XYZ_ROTVEC", 6)):
+            spec.update(type="EEF", format=fmt)
+            for width in (5, expected):
+                with self.subTest(format=fmt, width=width):
+                    self.modality["state"]["pose"]["end"] = width + 1
+                    self.modality["action"]["arm"]["end"] = width
+                    self.modality["action"]["claw"].update(start=width, end=width + 1)
+                    for column in ("observation.state", "command"):
+                        self.info["features"][column]["shape"] = [width + 1]
+                        self.stats[column] = {field: [0] * (width + 1) for field in FIELDS}
+                    self.relative["arm"] = {field: [[0] * width] * 3 for field in FIELDS}
+                    self.write_inputs()
+                    result = self.run_cli()
+                    if width == expected:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    else:
+                        self.assert_refused(result, f"{fmt} requires width {expected}")
+
+    def test_refuses_eef_only_format_for_relative_joint_pose(self):
+        self.config["action"]["action_configs"][0]["format"] = "XYZ_ROTVEC"
+        self.write_inputs()
+        self.assert_refused(self.run_cli(), "NON_EEF requires DEFAULT")
+
     def test_refuses_invalid_slice_and_wrong_absolute_stats_width(self):
         self.modality["action"]["claw"]["end"] = 4
         self.write_inputs()
@@ -187,6 +212,31 @@ class PreflightTests(unittest.TestCase):
                 self.relative_path.write_text(text, encoding="utf-8")
                 self.assert_refused(self.run_cli(), diagnostic)
 
+    def test_refuses_negative_std_and_inverted_bounds(self):
+        for field, value, diagnostic in (
+            ("std", -1, "std: expected nonnegative"),
+            ("min", 1, "min exceeds max"),
+            ("q99", -1, "q01 exceeds q99"),
+        ):
+            with self.subTest(field=field, stats="relative"):
+                stats = self.relative["arm"]
+                original = stats[field][0][0]
+                stats[field][0][0] = value
+                self.relative["__fingerprints__"] = {}
+                self.write_inputs()
+                output = self.root / field
+                result = self.run_cli("--derive-relative-stats", output)
+                stats[field][0][0] = original
+                del self.relative["__fingerprints__"]
+                self.assert_refused(result, diagnostic)
+                self.assertFalse(output.exists())
+            with self.subTest(field=field, stats="absolute"):
+                self.stats["command"][field][0] = value
+                self.write_inputs()
+                result = self.run_cli()
+                self.stats["command"][field][0] = 0
+                self.assert_refused(result, diagnostic)
+
     def test_refuses_dataset_paths_symlink_aliases_and_existing_destinations(self):
         self.relative["__fingerprints__"] = {}
         self.write_inputs()
@@ -205,3 +255,15 @@ class PreflightTests(unittest.TestCase):
         self.assertTrue(dangling.is_symlink())
         self.assertFalse((self.meta / "new").exists())
         self.assertFalse((self.root / "missing").exists())
+
+    def test_refuses_case_alias_of_dataset_ancestor(self):
+        alias = self.dataset.with_name(self.dataset.name.upper())
+        if not alias.exists() or not alias.samefile(self.dataset):
+            self.skipTest("case-sensitive fixture filesystem")
+        self.relative["__fingerprints__"] = {}
+        self.write_inputs()
+        for parent in (alias, alias / "meta"):
+            with self.subTest(parent=parent):
+                output = parent / "inside"
+                self.assert_refused(self.run_cli("--derive-relative-stats", output), "output")
+                self.assertFalse(output.exists())
