@@ -153,15 +153,21 @@ class TargetCollectorMappingTest(unittest.TestCase):
         self.assertIn("data.enable_image_aug=false", cmd)
         name = "loongforge.models.embodied.giga_brain07.modeling_giga_brain07"
         module = ModuleType(name)
-        module.GigaBrain07Policy = type("GigaBrain07Policy", (), {})
-        adapter = type("GigaBrain07Registered", (), {"__module__": name})
+        policy_file = registry.parent / "giga_brain07/modeling_giga_brain07.py"
+        policy_file.parent.mkdir()
+        policy_file.touch()
+        module.__file__ = str(policy_file)
+        module_base = type("Module", (), {})
+        module.GigaBrain07Policy = type("GigaBrain07Policy", (module_base,), {"__module__": name})
+        adapter = type("GigaBrain07Registered", (module_base,), {"__module__": name})
         trainer = type("FinetuneTrainer", (), {})()
         trainer.training_args = SimpleNamespace(num_workers=0, seed=6666, per_device_batch_size=1)
         trainer.model_cfg = type("GigaBrain07ModelConfig", (), {})()
         trainer.data_cfg = GigaBrain07DataConfig()
         trainer.ctx = None
         modules = {
-            "torch": mock.Mock(), "MODEL_REGISTRY": {"giga_brain07": adapter},
+            "torch": SimpleNamespace(nn=SimpleNamespace(Module=module_base)),
+            "MODEL_REGISTRY": {"giga_brain07": adapter},
             "auto_import": mock.Mock(), "set_seed": mock.Mock(),
             "DistributedContext": mock.Mock(),
             "get_model_spec": mock.Mock(return_value=SimpleNamespace(engine="torch")),
@@ -179,6 +185,49 @@ class TargetCollectorMappingTest(unittest.TestCase):
         result = json.loads((self.output / "functional.json").read_text())
         self.assertEqual(result["registry"], "GigaBrain07Registered")
         self.assertEqual(result["model"], "GigaBrain07Policy")
+
+    def test_split_functional_accepts_actual_adapter_and_bound_lazy_native_policy(self):
+        name = "loongforge.models.embodied.giga_brain07.modeling_giga_brain07"
+        adapter_module = ModuleType(name)
+        adapter_path = self.root / "loongforge/models/embodied/giga_brain07/modeling_giga_brain07.py"
+        adapter_path.parent.mkdir(parents=True)
+        adapter_path.touch()
+        adapter_module.__file__ = str(adapter_path)
+        native_name = "giga_models.models.vla.giga_brain_0.modeling_giga_brain_0"
+        native_module = ModuleType(native_name)
+        native_root = self.root / "native-model-source"
+        native_path = native_root / Path(*native_name.split(".")).with_suffix(".py")
+        native_path.parent.mkdir(parents=True)
+        native_path.write_text("# bound native policy\n")
+        native_module.__file__ = str(native_path)
+        module_base = type("Module", (), {})
+        policy = type("GigaBrain07Policy", (module_base,), {"__module__": native_name})
+        native_module.GigaBrain07Policy = policy
+        adapter_module._import_native_policy = lambda: policy
+        context = SimpleNamespace(
+            registry=type("GigaBrain07Model", (module_base,), {"__module__": name}),
+            torch=SimpleNamespace(nn=SimpleNamespace(Module=module_base)),
+            model_cfg=type("GigaBrain07ModelConfig", (), {})(),
+            loader=SimpleNamespace(dataset=type("LeRobotV3Dataset", (), {})()),
+            trainer=type("FinetuneTrainer", (), {})(),
+            split_layout=True,
+        )
+        self.contract["base_paths"] = [{
+            "path": str(native_root), "sha256": target_capture._fingerprint(native_root),
+        }]
+        with mock.patch.object(collector, "_native_context", return_value=context), mock.patch.dict(
+            sys.modules, {name: adapter_module, native_name: native_module, "target_capture": target_capture},
+        ):
+            collector._functional(self.contract, self.root, self.output)
+            observed = json.loads((self.output / "functional.json").read_text())
+            self.assertEqual(observed["registry"], "GigaBrain07Model")
+            self.assertEqual(observed["model"], "GigaBrain07Policy")
+            native_path.write_text("# changed native policy\n")
+            with self.assertRaisesRegex(collector.CollectorError, "source fingerprint differs"):
+                collector._functional(self.contract, self.root, self.output)
+            self.contract["base_paths"] = []
+            with self.assertRaisesRegex(collector.CollectorError, "outside the bound BASE paths"):
+                collector._functional(self.contract, self.root, self.output)
 
     def test_contract_and_native_arguments(self) -> None:
         collector._validate_contract(self.contract)

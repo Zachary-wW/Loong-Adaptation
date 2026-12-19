@@ -647,6 +647,46 @@ def _native_context(
 # ---------------------------------------------------------------------------
 
 
+def _split_model_identity(contract: dict[str, Any], snapshot: Path, context: _NativeContext) -> str:
+    package = snapshot.resolve() / "loongforge/models/embodied" / REGISTRY_KEY
+    adapter = context.registry
+    module = sys.modules.get(adapter.__module__)
+    source = getattr(module, "__file__", None)
+    adapter_path = Path(source).resolve() if source else None
+    if (not isinstance(adapter, type) or not issubclass(adapter, context.torch.nn.Module)
+            or adapter_path is None or not adapter_path.is_file()
+            or not adapter_path.is_relative_to(package)):
+        raise CollectorError("registered split TARGET adapter is outside the candidate model package")
+
+    resolve_policy = getattr(module, "_import_native_policy", None)
+    policy = resolve_policy() if callable(resolve_policy) else getattr(module, "GigaBrain07Policy", None)
+    if not isinstance(policy, type) or not issubclass(policy, context.torch.nn.Module):
+        raise CollectorError("split TARGET adapter did not resolve a torch policy class")
+
+    policy_module = sys.modules.get(policy.__module__)
+    source = getattr(policy_module, "__file__", None)
+    if not source:
+        raise CollectorError("split TARGET policy has no verifiable module source")
+    path = Path(source).resolve()
+    if not callable(resolve_policy) and path.is_file() and path.is_relative_to(package):
+        return policy.__name__
+
+    native_module = "giga_models.models.vla.giga_brain_0.modeling_giga_brain_0"
+    if (policy.__module__ != native_module
+            or getattr(policy_module, "GigaBrain07Policy", None) is not policy):
+        raise CollectorError("split TARGET adapter did not resolve the native GigaBrain policy")
+    relative = Path(*native_module.split(".")).with_suffix(".py")
+    for binding in contract.get("base_paths", []):
+        root = Path(binding["path"]).resolve()
+        if root / relative == path:
+            from target_capture import _fingerprint
+
+            if _fingerprint(root) != binding["sha256"]:
+                raise CollectorError("native split TARGET policy source fingerprint differs from the contract")
+            return policy.__name__
+    raise CollectorError("native split TARGET policy source is outside the bound BASE paths")
+
+
 def _functional(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
     context = _native_context(contract, snapshot, output / "work" / "functional")
     observed = {
@@ -658,10 +698,9 @@ def _functional(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
     }
     expected = FUNCTIONAL_EXPECTED
     if context.split_layout:
-        # Check the actual adapter and its policy symbol without loading weights.
-        module = sys.modules[context.registry.__module__]
-        observed["model"] = module.GigaBrain07Policy.__name__
-        expected = {**expected, "registry": "GigaBrain07Registered"}
+        observed["model"] = _split_model_identity(contract, snapshot, context)
+        # Judge still compares these observed class names to its run-bound expectations.
+        expected = {key: name for key, name in expected.items() if key not in ("registry", "model")}
     _require_observed(observed, expected, "functional")
     _write_json(output / "functional.json", observed)
     print(
