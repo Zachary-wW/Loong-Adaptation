@@ -10,9 +10,9 @@ The Task wrapper runs this file inside its bubblewrap sandbox on the bound GPU a
         --check-id functional|data|numerics \
         --attempt-id ID --repetition N
 
-This collector is deliberately self-contained.  At module scope it imports
-only the standard library; the candidate's LoongForge/torch modules are
-imported lazily inside the individual checks.  It never imports ``task``,
+The split Trainer collector is packaged as a zipapp for Task's single-file
+mount. At module scope this collector imports only the standard library.
+It imports the candidate's LoongForge/torch modules inside the checks.  It never imports ``task``,
 ``judge`` or Loong-Adaptation packages, and it writes only the artifacts owned by
 the collector (the Task wrapper writes ``invocation.json`` itself).
 """
@@ -33,6 +33,7 @@ import traceback
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from zipimport import zipimporter
 
 # ---------------------------------------------------------------------------
 # Import-time environment isolation
@@ -84,6 +85,8 @@ SAMPLE_ID_RE = re.compile(r"^episode:-?\d+:frame:-?\d+$")
 
 TARGET_OBSERVATION_ENV = "MODELADAPTER_TARGET_OBSERVATION_DIR"
 TARGET_OBSERVATION_DIRNAME = "target-observations"
+SPLIT_REFERENCE_ASSETS_ENV = "MODELADAPTER_GIGA07_REFERENCE_ASSETS"
+SPLIT_REFERENCE_ASSETS = frozenset({"approved_config", "config", "probe"})
 
 ACTION_HORIZON = 50
 ACTION_DIM = 32
@@ -311,6 +314,18 @@ def _schedule(contract: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _cpu_thread_environment(contract: dict[str, Any]) -> dict[str, str]:
+    launch = _mapping(contract.get("base_launch"), "base_launch")
+    env = _mapping(launch.get("env"), "base_launch.env")
+    threads = env.get("OMP_NUM_THREADS")
+    if (not isinstance(threads, str) or not re.fullmatch(r"[1-9][0-9]*", threads)
+            or env.get("MKL_NUM_THREADS") != threads):
+        raise CollectorError(
+            "base_launch.env must bind matching positive OMP_NUM_THREADS and MKL_NUM_THREADS"
+        )
+    return {"OMP_NUM_THREADS": threads, "MKL_NUM_THREADS": threads}
+
+
 def _validate_contract(contract: dict[str, Any]) -> None:
     _assets(contract)
     _asset_paths(contract)
@@ -375,7 +390,7 @@ def _split_layout(snapshot: Path) -> bool:
     return (snapshot / "loongforge/models/embodied/registry.py").is_file()
 
 
-def _bootstrap(snapshot: Path) -> dict[str, Any]:
+def _bootstrap(snapshot: Path, thread_env: dict[str, str]) -> dict[str, Any]:
     snapshot = snapshot.resolve()
     if not snapshot.is_dir():
         raise CollectorError(f"snapshot directory does not exist: {snapshot}")
@@ -389,6 +404,11 @@ def _bootstrap(snapshot: Path) -> dict[str, Any]:
                 f"{existing_file}"
             )
 
+    os.environ.update(thread_env)
+    import torch
+
+    torch.set_num_threads(int(thread_env["OMP_NUM_THREADS"]))
+
     sys.path.insert(0, str(snapshot))
     import loongforge
 
@@ -397,10 +417,6 @@ def _bootstrap(snapshot: Path) -> dict[str, Any]:
         raise CollectorError(
             f"loongforge resolved outside the snapshot: {source} (snapshot {snapshot})"
         )
-
-    import torch
-
-    torch.set_num_threads(8)
 
     if _split_layout(snapshot):
         from loongforge.data.embodied.dataloader import build_dataloader
@@ -565,7 +581,7 @@ def _native_arguments(
 def _native_context(
     contract: dict[str, Any], snapshot: Path, work_dir: Path
 ) -> _NativeContext:
-    modules = _bootstrap(snapshot)
+    modules = _bootstrap(snapshot, _cpu_thread_environment(contract))
     work_dir.mkdir(parents=True, exist_ok=True)
 
     split = _split_layout(snapshot)
@@ -839,6 +855,7 @@ def _training_environment(
         )
 
     env = {
+        **_cpu_thread_environment(contract),
         # Triton's CUDA backend shells out to ptxas at JIT time.  Keep the
         # standard CUDA/NVIDIA tool locations on PATH so the training child can
         # find it; /usr/local/nvidia/bin is harmless when absent.
@@ -883,6 +900,13 @@ def _training_environment(
         "DATA_PATH": str(assets["dataset"]),
         "NORM_STATS_PATH": str(assets["norm_stats"]),
     }
+    if _split_layout(snapshot):
+        # These are BASE reference artifacts, separate from the assets resolved
+        # by the live TARGET model and data builders. The rank hashes the mounts.
+        env[SPLIT_REFERENCE_ASSETS_ENV] = json.dumps({
+            key: entry["path"] for key, entry in _assets(contract).items()
+            if key in SPLIT_REFERENCE_ASSETS
+        }, sort_keys=True)
     for env_key, binary in TRITON_TOOL_ENV.items():
         tool = _find_tool(binary, env_key)
         if tool is not None:
@@ -1329,11 +1353,21 @@ def _training_command(
         # The upstream sweep shell hardcodes optimizer settings and seed. Use
         # the same native engine entry with the frozen arguments instead.
         entry = snapshot.resolve() / "loongforge/train.py"
-        if not entry.is_file():
-            raise CollectorError(f"candidate training entry does not exist: {entry}")
+        if not entry.is_file() or entry.resolve() != entry:
+            raise CollectorError(f"candidate training entry is missing or non-canonical: {entry}")
+        extra_assets = _assets(contract).keys() - set(REQUIRED_ASSET_KEYS) - SPLIT_REFERENCE_ASSETS
+        if extra_assets:
+            raise CollectorError(f"unsupported split TARGET assets: {sorted(extra_assets)}")
+
+        # Task mounts only the pinned collector file. A zipapp keeps the rank
+        # entry and its capture dependency under that same protected digest.
+        if not isinstance(__loader__, zipimporter):
+            raise CollectorError("split TARGET requires a collector built by package_target_collector.py")
         return [
-            sys.executable, "-m", "torch.distributed.run", "--standalone",
-            "--nproc-per-node", str(len(devices)), str(entry),
+            sys.executable, "-I", "-B", "-m", "torch.distributed.run",
+            "--rdzv-backend", "static", "--master-addr", "127.0.0.1",
+            "--nproc-per-node", str(len(devices)), "--no-python",
+            sys.executable, "-I", "-B", str(Path(__loader__.archive).resolve()), "--split-worker", str(entry),
             *_native_arguments(contract, output / "train", split_layout=True,
                                steps=_training(contract)["steps"]),
         ]

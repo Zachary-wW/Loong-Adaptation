@@ -25,7 +25,8 @@ def _load_module():
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    with patch.object(sys, "path", [str(MODULE_PATH.parent), *sys.path]), patch.dict(os.environ):
+        spec.loader.exec_module(module)
     return module
 
 
@@ -81,7 +82,11 @@ class SamplePlanTests(unittest.TestCase):
 import importlib.util
 import json
 import os
-path = __import__("sys").argv[1]
+import sys
+from pathlib import Path
+
+path = sys.argv[1]
+sys.path.insert(0, str(Path(path).parent))
 spec = importlib.util.spec_from_file_location("collect_sample_plan_probe", path)
 module = importlib.util.module_from_spec(spec)
 __import__("sys").modules[spec.name] = module
@@ -90,6 +95,8 @@ print(json.dumps({
     "cuda": os.environ["CUDA_VISIBLE_DEVICES"],
     "accelerate_cpu": os.environ["ACCELERATE_USE_CPU"],
     "hub_offline": os.environ["HF_HUB_OFFLINE"],
+    "omp_threads": os.environ.get("OMP_NUM_THREADS"),
+    "mkl_threads": os.environ.get("MKL_NUM_THREADS"),
 }))
 """
             env = dict(os.environ)
@@ -98,6 +105,8 @@ print(json.dumps({
                     "CUDA_VISIBLE_DEVICES": "3",
                     "ACCELERATE_USE_CPU": "false",
                     "HF_HUB_OFFLINE": "0",
+                    "OMP_NUM_THREADS": "7",
+                    "MKL_NUM_THREADS": "9",
                 }
             )
             result = subprocess.run(
@@ -113,6 +122,7 @@ print(json.dumps({
         self.assertEqual(observed["cuda"], "")
         self.assertEqual(observed["accelerate_cpu"], "true")
         self.assertEqual(observed["hub_offline"], "1")
+        self.assertEqual((observed["omp_threads"], observed["mkl_threads"]), ("2", "2"))
 
     def test_cli_help_is_safe_from_empty_scratch_directory(self) -> None:
         with tempfile.TemporaryDirectory(prefix="sample-plan-scratch-") as scratch:
@@ -277,12 +287,14 @@ print(json.dumps({
             calls["sync"] += 1
             self.assertIs(data, config["dataloaders"]["train"])
             self.assertIs(model, config["models"])
+            self.assertIs(model["enable_next_token_prediction"], True)
 
         native_module._sync_state_input_config = sync_state_input_config
         config = valid_config()
         config["launch"]["gpu_ids"] = [3, 7]
         config["train"]["max_steps"] = 2
         config["dataloaders"]["train"]["batch_size_per_gpu"] = 2
+        config["models"]["enable_next_token_prediction"] = True
         giga_train = ModuleType("giga_train")
         giga_train.load_config = lambda path: config
         fake_torch = ModuleType("torch")
@@ -298,7 +310,7 @@ print(json.dumps({
                     "gigabrain07": native_module,
                     "torch": fake_torch,
                 },
-            ):
+            ), patch.dict(os.environ, CPU_ENV):
                 giga_train.__file__ = native_module.__file__ = str(config_path)
                 giga_train.load_config.__module__ = "giga_train"
                 observed = SAMPLE_PLAN.collect_sample_ids(

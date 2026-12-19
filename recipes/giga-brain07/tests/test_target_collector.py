@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest import mock
+from zipimport import zipimporter
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "target_collector.py"
 CAPTURE_PATH = Path(__file__).resolve().parents[1] / "target_capture.py"
@@ -74,6 +75,7 @@ def _contract(root: Path, *, steps: int = 3, world_size: int = 1) -> dict:
         "schema_version": "2",
         "evidence_kind": "official_base",
         "assets": assets,
+        "base_launch": {"env": {"OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2"}},
         "training": {
             "seed": 6666,
             "precision": "fp32",
@@ -130,8 +132,21 @@ class TargetCollectorMappingTest(unittest.TestCase):
         with self.assertRaisesRegex(collector.CollectorError, "entry"):
             collector._training_command(self.contract, self.root, self.output, ["3"])
         (self.root / "loongforge/train.py").touch()
-        cmd = collector._training_command(self.contract, self.root, self.output, ["3"])
+        with self.assertRaisesRegex(collector.CollectorError, "requires a collector built"):
+            collector._training_command(self.contract, self.root, self.output, ["3"])
+
+        packager = _load_module("giga07_packager", MODULE_PATH.with_name("package_target_collector.py"))
+        mounted = self.root / "collector.py"
+        packager.package(mounted)
+        with mock.patch.object(collector, "__loader__", zipimporter(str(mounted))):
+            cmd = collector._training_command(self.contract, self.root, self.output, ["3"])
         self.assertEqual(_flag_value(cmd, "--nproc-per-node"), "1")
+        self.assertEqual(_flag_value(cmd, "--master-addr"), "127.0.0.1")
+        worker = cmd.index("--no-python") + 1
+        self.assertEqual(cmd[worker:worker + 6], [
+            sys.executable, "-I", "-B", str(mounted.resolve()), "--split-worker",
+            str(self.root.resolve() / "loongforge/train.py"),
+        ])
         self.assertEqual(_flag_value(cmd, "--train-iters"), "3")
         self.assertEqual(_flag_value(cmd, "--training-phase"), "sft")
         self.assertNotIn("--trainer-type", cmd)
@@ -217,6 +232,24 @@ class TargetCollectorMappingTest(unittest.TestCase):
         ), self.assertRaises(collector.CollectorError):
             collector._gpu_devices(1)
 
+    def test_cpu_bootstrap_sets_threads_before_building_native_components(self):
+        torch = SimpleNamespace(set_num_threads=mock.Mock())
+        loongforge = ModuleType("loongforge")
+        loongforge.__file__ = str(self.root / "loongforge/__init__.py")
+        with (
+            mock.patch.dict(sys.modules, {"torch": torch, "loongforge": loongforge}),
+            mock.patch.dict(os.environ, {"OMP_NUM_THREADS": "7", "MKL_NUM_THREADS": "9"}),
+            mock.patch.object(sys, "path", sys.path[:]),
+            mock.patch.object(collector, "_split_layout", side_effect=RuntimeError("stop before native imports")),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "stop before native imports"):
+                collector._native_context(self.contract, self.root, self.output)
+            self.assertEqual(
+                tuple(os.environ.get(key) for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS")),
+                ("2", "2"),
+            )
+            torch.set_num_threads.assert_called_once_with(2)
+
     def test_training_environment(self) -> None:
         env = collector._training_environment(
             self.contract, self.root, self.output
@@ -232,6 +265,10 @@ class TargetCollectorMappingTest(unittest.TestCase):
             str(self.output / "work" / collector.TARGET_OBSERVATION_DIRNAME),
         )
         self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "4")
+        self.assertEqual(
+            tuple(env.get(key) for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS")),
+            ("2", "2"),
+        )
         self.assertEqual(env["TRAIN_ITERS"], "3")
         self.assertEqual(env["SAVE_INTERVAL"], "0")
         self.assertEqual(env["BATCH_SIZE"], "1")
@@ -277,6 +314,23 @@ class TargetCollectorMappingTest(unittest.TestCase):
             ("norm_stats", "NORM_STATS_PATH"),
         ):
             self.assertEqual(env[env_name], self.contract["assets"][key]["path"])
+
+    def test_numerics_exports_frozen_threads_to_legacy_launcher(self):
+        script = self.root / "examples/embodied/giga_brain07/run_giga_brain07_a2d_finetune.sh"
+        script.parent.mkdir(parents=True)
+        script.write_text('printf "%s %s\\n" "$OMP_NUM_THREADS" "$MKL_NUM_THREADS"\n')
+        with (
+            mock.patch.dict(os.environ, {"OMP_NUM_THREADS": "7", "MKL_NUM_THREADS": "9"}),
+            mock.patch.object(collector, "_publish_observations", return_value=(3, 3)),
+        ):
+            collector._numerics(self.contract, self.root, self.output)
+        self.assertEqual((self.output / "work/train.stdout.log").read_text(), "2 2\n")
+
+    def test_training_environment_rejects_missing_or_mismatched_frozen_threads(self):
+        for env in ({}, {"OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "3"}):
+            with self.subTest(env=env), mock.patch.dict(self.contract["base_launch"]["env"], env, clear=True):
+                with self.assertRaisesRegex(collector.CollectorError, "must bind matching positive"):
+                    collector._training_environment(self.contract, self.root, self.output)
 
     def test_multi_rank_allocation_and_environment(self) -> None:
         contract = _contract(self.root, world_size=2)

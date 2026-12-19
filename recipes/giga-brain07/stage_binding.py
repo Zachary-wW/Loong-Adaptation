@@ -34,7 +34,7 @@ from task.preflight import cuda_include_path, cuda_ptxas_path, fingerprint, over
 from task.resources import validate_allocation
 from task.schema import validate
 from framework_layout import placement_for
-from launch_fsdp2 import FSDP_SETTINGS
+from launch_fsdp2 import CPU_THREAD_ENV, FSDP_SETTINGS
 from provenance import (MAX_BASE_RUNS, SAMPLE_PLAN_SCHEMA_VERSION, Window, output_path,
                         provenance, strict_json)
 
@@ -794,6 +794,7 @@ def build_task(
                 "--output", "{output_dir}",
             ],
             "env": {
+                **CPU_THREAD_ENV,
                 "PATH": f"{base_python.parent}:/usr/bin:/bin:/usr/sbin",
                 "CPATH": str(cuda_include),
                 "TRITON_PTXAS_PATH": str(ptxas),

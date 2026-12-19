@@ -11,7 +11,7 @@ import shlex
 from pathlib import Path
 
 from stage_binding import PROJECT_ROOT, load_task_input, plan_inputs_for, validate_config_bytes, validate_launch
-from provenance import output_path
+from provenance import output_path, strict_json
 from task import TaskError
 from task.preflight import overlaps
 
@@ -208,6 +208,28 @@ def prepare(args):
         seed_source = "Trainer.__init__"
         config["train"]["seed"] = trainer_seed(read(inputs["giga-train"] / "giga_train/trainers/trainer.py"))
     variants = plans(config, args.steps, args.batch_size, args.world_size)
+    override_reasons = {}
+    if args.explicit_next_token_prediction:
+        models = config.get("models")
+        if not isinstance(models, dict) or models.keys() != {"pretrained"}:
+            raise ValueError("--explicit-next-token-prediction requires models with only pretrained")
+        checkpoint = sources.checkpoint
+        if models["pretrained"] != str(checkpoint) or ".." in checkpoint.parts:
+            raise ValueError("models.pretrained must match the owner checkpoint path exactly, without '..'")
+        checkpoint_config = checkpoint.resolve(strict=True) / "config.json"
+        if checkpoint_config.is_symlink() or not checkpoint_config.is_file():
+            raise ValueError("checkpoint config.json must be a regular file in the checkpoint directory")
+        raw = checkpoint_config.read_bytes()
+        field = "enable_next_token_prediction"
+        checkpoint_settings = strict_json(raw)
+        if not isinstance(checkpoint_settings, dict) or checkpoint_settings.get(field) is not True:
+            raise ValueError(f"checkpoint config.json must explicitly set {field} to true")
+        files[str(checkpoint_config)] = hashlib.sha256(raw).hexdigest()
+        for variant in variants.values():
+            variant["models"][field] = True
+        override_reasons[f"models.{field}"] = (
+            "Select native Trainer process_model to restore weight sharing using the checkpoint's existing true value."
+        )
     steps = variants["precision"]["train"]["max_steps"]
     warmup = config["schedulers"]["warmup_steps"]
     audit = {"seed_source": seed_source, "launcher": str(launcher.resolve()) if launcher.exists() else None,
@@ -215,6 +237,8 @@ def prepare(args):
                                     "post_warmup_steps": max(0, steps - warmup)},
              "sources_sha256": files, "launcher_settings": settings, "requested_env": overrides,
              "changes": {k: list(differences(config, v)) for k, v in variants.items()}}
+    if override_reasons:
+        audit["override_reasons"] = override_reasons
     if any(overlaps(dest, path.resolve()) for path in (
         sources.recipe_root, sources.transplant_path, PROJECT_ROOT, args.task, sources.checkpoint,
         sources.base_env.parent.parent, sources.target_env.parent.parent, *inputs.values(),
@@ -240,6 +264,9 @@ if __name__ == "__main__":
     parser.add_argument("--steps", type=int)
     parser.add_argument("--world-size", type=int)
     parser.add_argument("--batch-size", type=int)
+    parser.add_argument("--explicit-next-token-prediction", action="store_true",
+                        help="select native weight-sharing rebuild when checkpoint config.json "
+                             "explicitly enables next-token prediction")
     try:
         prepare(parser.parse_args())
     except (TaskError, ValueError, OSError, SyntaxError, KeyError, TypeError) as exc:
