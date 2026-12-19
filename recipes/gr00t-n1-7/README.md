@@ -1,6 +1,10 @@
 # GR00T N1.7 配方
 
-本配方面向单 LeRobot 数据集、单 rank、从 step 0 开始且梯度累积为 1 的原生训练窗口。配置提取、统计预检、样本计划、样本与 loss 观测及 BASE 产物导出均有独立接口。样本计划和原生入口须随各自增量进入同一受审代码包，才能完成绑定。当前没有实际 BASE 或 TARGET 训练结果，正式验收为 `NOT_PROVEN`。
+本配方面向单 LeRobot 数据集、单 rank、从 step 0 开始且梯度累积为 1 的原生训练窗口。配置提取、统计预检、样本计划、样本与 loss 观测及 BASE 产物导出均有独立接口。样本计划和原生入口须随各自增量进入同一受审代码包，才能完成绑定。
+
+2026-12-20 的 M02 开发复测在单卡上启用 `torch.use_deterministic_algorithms(True, warn_only=False)` 和 `CUBLAS_WORKSPACE_CONFIG=:4096:8`，保留 FA2、BF16 autocast、FP32 参数存储、batch 32、累积 1、seed 42 和原生学习率调度。两次独立 BASE 与一次 TARGET 各完成 30 次优化器更新，960 个实际样本同序，TARGET 与两份 BASE 的逐步未舍入 `total_loss` 完全相同。
+
+默认运行设置下，TARGET-03 与两份默认 BASE 的比较均在第 25、28、30 步超过本轮锁定容差。正式验收状态为 `NOT_PROVEN`。复测证据见 [Issue #3](https://github.com/Zachary-wW/Loong-Adaptation/issues/3#issuecomment-7874036893)。
 
 ## 准备顺序
 
@@ -37,7 +41,7 @@
 - 按同一原生配置和样本计划填写 `training`。窗口从 step 0 开始，单 rank、梯度累积 1，使用正数 `fork` worker、原生 `adamw_torch` 与 `cosine`。窗口步数与调度总步数分别记录，保留原生 warmup 和调度。[窗口约束](WINDOW.md) · [训练字段与产物](EVIDENCE.md)
 - `total_loss` 是原生 BASE 的唯一必需指标，值取传给 `accelerator.backward` 的实参。owner 还须确认 BASE/TARGET 重复次数、绝对差阈值及是否包含边界、GPU 和显存下限、超时、累计预算、回修次数和清理路径。落点、预算与阈值按 M02 单独批准。正式 BASE 路径须在 `base_launch.env.CUDA_VISIBLE_DEVICES` 显式选择获批的单卡。
 
-解答阻塞问题后，运行 `python3 -m goal formulate --inspection "$INSPECTION" --analysis "$ANALYSIS" --output "$FORMULATION"`。owner 审阅生成的 `task.yaml` 后，可用 `python3 -m task preflight --task "$FORMULATION/task.yaml" --output "$FROZEN_DIR"` 校验。各输出路径须为输入之外的全新位置。契约生成和预检属于准备阶段，真实 BASE 由另行批准的 Task Prepare 执行。TARGET 仍为 `pending_candidate`，候选入口、受保护的 TARGET 绑定和正式验收均待完成。[Task 接口](../../task/README.md) · [验收协议](../../docs/contracts.md)
+解答阻塞问题后，运行 `python3 -m goal formulate --inspection "$INSPECTION" --analysis "$ANALYSIS" --output "$FORMULATION"`。owner 审阅生成的 `task.yaml` 后，可用 `python3 -m task preflight --task "$FORMULATION/task.yaml" --output "$FROZEN_DIR"` 校验。各输出路径须为输入之外的全新位置。契约生成和预检属于准备阶段，真实 BASE 由另行批准的 Task Prepare 执行。正式 TARGET 仍为 `pending_candidate`，正式候选入口、受保护的 TARGET 绑定和正式验收均待完成。[Task 接口](../../task/README.md) · [验收协议](../../docs/contracts.md)
 
 ## 检查数据集
 
