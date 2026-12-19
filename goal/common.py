@@ -11,7 +11,7 @@ import yaml
 from goal import GoalError
 from task import TaskError
 from task.preflight import sha256_file as _task_sha256_file
-from task.schema import UniqueLoader, canonical
+from task.schema import decode_document
 
 
 def require(condition: bool, message: str) -> None:
@@ -28,9 +28,7 @@ def sha256_file(path: Path) -> str:
 
 def load_mapping(path: Path, label: str) -> dict:
     try:
-        raw = path.read_text(encoding="utf-8")
-        value = yaml.load(raw, Loader=UniqueLoader)
-        canonical(value)
+        value = decode_document(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError, TypeError, yaml.YAMLError, TaskError) as exc:
         raise GoalError(f"cannot read {label} {path}: {exc}") from exc
     require(isinstance(value, dict), f"{label} must be a mapping")

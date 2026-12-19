@@ -5,7 +5,6 @@ protocol described in task/README.md. The runner never substitutes synthetic
 metrics for a failed official command.
 """
 
-import json
 import os
 import signal
 import shutil
@@ -16,31 +15,12 @@ from pathlib import Path
 
 from task import TaskError
 from task.preflight import check_identities
-from task.schema import canonical, finite_scalar, integer, require
+from task.schema import canonical, decode_json, finite_scalar, integer, require
 
 
 def effective_configuration(contract):
     return {"training": contract["training"],
             "assets": {key: value["sha256"] for key, value in contract["assets"].items()}}
-
-
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON key: {key}")
-        result[key] = value
-    return result
-
-
-def _invalid_constant(value):
-    raise ValueError(f"non-finite JSON constant: {value}")
-
-
-def decode_json(text):
-    value = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
-    canonical(value)  # Reject overflowing JSON exponents as well as NaN/Infinity.
-    return value
 
 
 def read_json(path):

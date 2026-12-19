@@ -8,8 +8,9 @@ from pathlib import Path
 
 import yaml
 
+from goal.common import load_mapping
 from task.preflight import fingerprint
-from task.schema import load as load_task
+from task.schema import canonical, load as load_task
 from tests.cli_fixture import ROOT
 
 
@@ -263,6 +264,58 @@ class FormulationTest(unittest.TestCase):
             cwd=ROOT, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(fingerprint(self.base), source_before)
+
+    def test_scientific_numbers_round_trip_from_goal_to_task_launch(self):
+        ids = {"0": ["1e-08"]}
+        owner = yaml.safe_load(self.input.read_text())
+        owner["training"] = {"sample_ids_by_rank": ids}
+        self.input.write_bytes(canonical(owner))
+
+        profiles = {
+            "fixture-adam": {
+                "optimizer": {"name": "fixture-adam", "config": {"eps": 1e-8, "betas": [0.9, 0.999]}},
+                "scheduler": {"name": "fixture-cosine", "config": {"minimum_lr": 3e-7}},
+            },
+            "fixture-rms": {
+                "optimizer": {"name": "fixture-rms", "config": {"eps": 2.5e-9, "momentum": 0.85}},
+                "scheduler": {"name": "fixture-linear", "config": {"floor": 6e-10}},
+            },
+        }
+        self.config.write_bytes(canonical(profiles))
+        self.entry.write_text(FIXTURE + """
+expected = json.loads(Path(args.config).read_text())[training["optimizer"]["name"]]
+assert training["optimizer"] == expected["optimizer"], "optimizer lost numeric types before launch"
+assert training["scheduler"] == expected["scheduler"], "scheduler lost numeric types before launch"
+assert training["sample_ids_by_rank"] == {"0": ["1e-08"]}
+""")
+        self.inspect()
+        generated = self.inspection / "analysis.template.yaml"
+        self.assertIn("- 1e-08", generated.read_text())
+        from_template = load_mapping(generated, "analysis template")["task"]["training"]
+        self.assertEqual(from_template["sample_ids_by_rank"], ids)
+
+        for index, (name, profile) in enumerate(profiles.items()):
+            with self.subTest(optimizer=name):
+                analysis = self.analysis()
+                value = yaml.safe_load(analysis.read_text())
+                value["task"]["training"].update(profile, sample_ids_by_rank=ids)
+                if index == 0:
+                    analysis.write_bytes(canonical(value))  # JSON content in a .yaml file
+                else:
+                    analysis.write_text(yaml.safe_dump(value))
+                _, output = self.formulate(analysis, self.root / f"formulated-{index}")
+                task_path = output / "task.yaml"
+                task = load_task(task_path)
+                self.assertEqual(task["training"]["optimizer"], profile["optimizer"])
+                self.assertEqual(task["training"]["scheduler"], profile["scheduler"])
+                self.assertEqual(task["training"]["sample_ids_by_rank"], ids)
+
+                result = subprocess.run(
+                    [sys.executable, "-B", "-m", "task", "prepare",
+                     "--task", str(task_path), "--output", str(self.root / f"frozen-{index}"),
+                     "--allow-fixture"],
+                    cwd=ROOT, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_inspect_reports_missing_inputs_and_refuses_overwrite(self):
         partial = self.root / "partial.yaml"
