@@ -273,7 +273,10 @@ class TargetCollectorMappingTest(unittest.TestCase):
         path = Path(self.contract["assets"]["approved_config"]["path"])
         path.write_text(json.dumps({"train": {"activation_checkpointing": True,
                          "activation_class_names": ["Gemma2DecoderLayerWithExpert__##__2"]}}))
-        args = collector._native_arguments(self.contract, self.output, split_layout=True)
+        args = collector._native_arguments(
+            self.contract, self.output, split_layout=True, lr_decay_style="warmup_cosine"
+        )
+        self.assertEqual(_flag_value(args, "--lr-decay-style"), "warmup_cosine")
         self.assertEqual(_flag_value(args, "--activation-checkpoint-module-patterns"),
                          "paligemma_with_expert.layers.0,paligemma_with_expert.layers.1")
         with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": ""}), mock.patch.object(
@@ -542,6 +545,32 @@ class TargetCollectorDataTest(unittest.TestCase):
         with mock.patch.dict(sys.modules, {name: module}):
             collector._data(_contract(self.root, world_size=2), self.root, self.root / "split")
         self.assertEqual(GigaBrain07Sampler.ranks, [0, 1])
+
+    def test_single_rank_split_uses_built_dataloader_and_its_batches(self):
+        self.context.split_layout = True
+        contract = _contract(self.root)
+        existing_sampler = self.context.loader.sampler
+        datasets = self.context.loader.dataset
+        torch = self.context.torch
+
+        class BuiltLoader:
+            sampler = existing_sampler
+
+            def __iter__(self):
+                for index in range(3):
+                    item = datasets[index]
+                    yield {
+                        "action": torch.stack([item["action"]]),
+                        "debug_episode_index": [item["debug_episode_index"]],
+                        "debug_frame_index": [item["debug_frame_index"]],
+                    }
+
+        self.context.loader = BuiltLoader()
+        output = self.root / "split-single"
+        collector._data(contract, self.root, output)
+        self.assertEqual(GigaBrain07Sampler.ranks, [])
+        self.assertEqual(json.loads((output / "samples.json").read_text()),
+                         contract["training"]["sample_ids_by_rank"])
 
     def test_data_probe_detects_nonzero_rank_drift(self) -> None:
         GigaBrain07Sampler.wrong_rank_one = True

@@ -30,7 +30,7 @@ import subprocess
 import sys
 import threading
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
 from typing import Any
 from zipimport import zipimporter
@@ -478,7 +478,8 @@ def _checkpoint_args(contract: dict[str, Any], split_layout: bool) -> list[str]:
 
 
 def _native_arguments(
-    contract: dict[str, Any], output_dir: Path, *, split_layout: bool = False, steps: int = 1
+    contract: dict[str, Any], output_dir: Path, *, split_layout: bool = False, steps: int = 1,
+    lr_decay_style: str = "giga_warmup_cosine",
 ) -> list[str]:
     """Native LoongForge CLI for the frozen contract.
 
@@ -542,7 +543,7 @@ def _native_arguments(
         "--min-lr",
         repr(knobs["min_lr"]),
         "--lr-decay-style",
-        "giga_warmup_cosine",
+        lr_decay_style,
         "--lr-warmup-iters",
         str(knobs["warmup"]),
         "--lr-decay-iters",
@@ -579,7 +580,7 @@ def _native_arguments(
 
 
 def _native_context(
-    contract: dict[str, Any], snapshot: Path, work_dir: Path
+    contract: dict[str, Any], snapshot: Path, work_dir: Path, **native_options: Any
 ) -> _NativeContext:
     modules = _bootstrap(snapshot, _cpu_thread_environment(contract))
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -589,7 +590,7 @@ def _native_context(
     try:
         sys.argv = [
             "loongforge.train" if split else "loongforge.embodied.train",
-            *_native_arguments(contract, work_dir, split_layout=split),
+            *_native_arguments(contract, work_dir, split_layout=split, **native_options),
         ]
         if split:
             # The engine builder parses argv itself and loads its registered trainers.
@@ -687,8 +688,8 @@ def _split_model_identity(contract: dict[str, Any], snapshot: Path, context: _Na
     raise CollectorError("native split TARGET policy source is outside the bound BASE paths")
 
 
-def _functional(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
-    context = _native_context(contract, snapshot, output / "work" / "functional")
+def _functional(contract: dict[str, Any], snapshot: Path, output: Path, **native_options: Any) -> _NativeContext:
+    context = _native_context(contract, snapshot, output / "work" / "functional", **native_options)
     observed = {
         "registry": context.registry.__name__,
         "schema": type(context.model_cfg).__name__,
@@ -707,6 +708,7 @@ def _functional(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
         "functional evidence: " + json.dumps(observed, sort_keys=True),
         flush=True,
     )
+    return context
 
 
 def _values(value: Any) -> list[Any]:
@@ -753,7 +755,7 @@ def _sample_from_batch(
     ]
 
 
-def _data(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
+def _data(contract: dict[str, Any], snapshot: Path, output: Path, **native_options: Any) -> None:
     training = _training(contract)
     samples = _sample_ids(contract)
     world_size = _integer(training.get("world_size"), "training.world_size", minimum=1)
@@ -761,10 +763,27 @@ def _data(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
         training.get("micro_batch_size"), "training.micro_batch_size", minimum=1
     )
     seed = _integer(training.get("seed"), "training.seed", minimum=0)
-    context = _native_context(contract, snapshot, output / "work" / "data")
+    context = _native_context(contract, snapshot, output / "work" / "data", **native_options)
+
+    expected_shape = (micro_batch, ACTION_HORIZON, ACTION_DIM)
+    if getattr(context, "split_layout", False) and world_size == 1:
+        # Observe the real builder's sampler, transform and collator together.
+        iterator = iter(context.loader)
+        rank_samples = []
+        for _ in range(training["steps"] * training["gradient_accumulation_steps"]):
+            try:
+                batch = next(iterator)
+            except StopIteration as exc:
+                raise CollectorError("rank 0 dataloader ended before the frozen sample window") from exc
+            if is_dataclass(batch):
+                batch = {field.name: getattr(batch, field.name) for field in fields(batch)}
+            rank_samples.extend(_sample_from_batch(batch, context.torch, expected_shape))
+        if rank_samples != samples["0"]:
+            raise CollectorError("rank 0 dataloader samples do not match the frozen sample order")
+        _publish_data(context, output, {"0": rank_samples})
+        return
 
     observed: dict[str, list[str]] = {}
-    expected_shape = (micro_batch, ACTION_HORIZON, ACTION_DIM)
     # DistributedContext initializes a single-replica loader on CPU. Construct
     # each native sampler shard explicitly so every rank in the frozen plan is
     # observed, not inferred from rank 0.
@@ -828,6 +847,10 @@ def _data(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
             )
         observed[str(rank)] = rank_observed
 
+    _publish_data(context, output, observed)
+
+
+def _publish_data(context: _NativeContext, output: Path, observed: dict[str, list[str]]) -> None:
     payload = {
         "builder": type(context.data_cfg).__name__,
         "sampler": type(context.loader.sampler).__name__,

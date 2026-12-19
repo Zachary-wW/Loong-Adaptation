@@ -51,17 +51,17 @@ def _rank_identity(torch):
     return rank, world_size, local_rank
 
 
-def _runtime_training(trainer, torch):
+def _runtime_training(trainer, torch, lr_decay_style):
     args = trainer.training_args
     optimizer, scheduler = trainer.optimizer, trainer.lr_scheduler
     _require(args.dtype == "float32" and args.distributed_strategy == "fsdp"
              and args.resume is False and not args.pretrained_checkpoint,
              "split TARGET capture requires fresh FP32 FSDP with the model-config checkpoint")
     _require(args.optimizer == "AdamW" and type(optimizer) is torch.optim.AdamW
-             and args.lr_decay_style == "giga_warmup_cosine"
+             and args.lr_decay_style == lr_decay_style
              and isinstance(scheduler, torch.optim.lr_scheduler.LambdaLR)
              and scheduler.optimizer is optimizer and scheduler.last_epoch == 0,
-             "split TARGET capture requires native AdamW and fresh giga_warmup_cosine LambdaLR")
+             f"split TARGET capture requires native AdamW and fresh {lr_decay_style} LambdaLR")
 
     groups = optimizer.param_groups
     lrs = scheduler.base_lrs
@@ -126,12 +126,14 @@ def _batch_mapping(batch):
 
 
 class _TrainerCapture:
-    def __init__(self, trainer, torch, ranks, references, output):
+    def __init__(self, trainer, torch, ranks, references, output, lr_decay_style, observe_update):
         self.trainer = trainer
         self.torch = torch
         self.ranks = ranks
         self.references = references
         self.output = output
+        self.lr_decay_style = lr_decay_style
+        self.observe_update = observe_update
         self.capture = None
         self.trained = False
         self._entered = False
@@ -159,7 +161,7 @@ class _TrainerCapture:
                          and ctx.device.type == "cuda" and ctx.device.index == local
                          and self.torch.cuda.current_device() == local,
                          "native Trainer rank or device differs from torchrun")
-                training = _runtime_training(trainer, self.torch)
+                training = _runtime_training(trainer, self.torch, self.lr_decay_style)
                 _require(training["start_step"] == 0
                          and training["micro_batch_size"] == trainer.training_args.per_device_batch_size,
                          "native Trainer started outside the fresh window or changed its batch size")
@@ -183,6 +185,8 @@ class _TrainerCapture:
                             optimizer.param_groups, scheduler.base_lrs, scheduler.lr_lambdas, strict=True
                         )
                     ), "live scheduler or optimizer learning rate drifted at the native update")
+                    if self.observe_update is not None:
+                        self.observe_update(trainer, position)
                     result = native_step(*args, **kwargs)
                     capture.complete_step(step=position)
                     self._batches = self._backwards = 0
@@ -259,7 +263,7 @@ class _TrainerCapture:
         return self.capture.finalize()
 
 
-def _run_native(entry, argv, torch, ranks, references, output):
+def _run_native(entry, argv, torch, ranks, references, output, lr_decay_style, observe_update):
     snapshot = entry.parent.parent
     sys.path.insert(0, str(snapshot))
     old_argv = sys.argv
@@ -278,7 +282,8 @@ def _run_native(entry, argv, torch, ranks, references, output):
                 _require(type(trainer).__name__ == "FinetuneTrainer"
                          and type(trainer).__module__ == "loongforge.training.embodied.sft",
                          "native entry did not build the supported split FinetuneTrainer")
-                observed = _TrainerCapture(trainer, torch, ranks, references, output)
+                observed = _TrainerCapture(trainer, torch, ranks, references, output,
+                                           lr_decay_style, observe_update)
                 native_train = trainer.train
 
                 @wraps(native_train)
@@ -302,7 +307,7 @@ def _run_native(entry, argv, torch, ranks, references, output):
         sys.path.remove(str(snapshot))
 
 
-def main(argv=None):
+def main(argv=None, *, lr_decay_style="giga_warmup_cosine", observe_update=None):
     argv = sys.argv[1:] if argv is None else argv
     snapshot = Path(os.environ.get("LOONGFORGE_PATH", ""))
     entry = snapshot / "loongforge/train.py"
@@ -318,5 +323,6 @@ def main(argv=None):
 
     import torch
 
-    _run_native(entry, argv[1:], torch, _rank_identity(torch), references, output)
+    _run_native(entry, argv[1:], torch, _rank_identity(torch), references, output,
+                lr_decay_style, observe_update)
     return 0
