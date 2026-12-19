@@ -11,6 +11,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import yaml
+
+from goal import GoalError
+from goal.common import load_mapping
 from task.preflight import preflight
 from task import TaskError, runner as runner_module
 from task.schema import canonical, load
@@ -58,6 +62,50 @@ class TaskContractTests(CliFixture):
         second = load(self.task_path)
         self.assertEqual(canonical(first), canonical(second))
         self.assertEqual(canonical({"b": 2, "a": 1}), b'{"a":1,"b":2}\n')
+
+    def test_json_scientific_scalars_leave_quoted_values_and_yaml_scalars_intact(self):
+        config = {"ratio": "fixture-number", "quoted": "1e-08", "identifier": "run-1e-08"}
+        self.task["training"]["optimizer"]["config"] = config
+        for literal, expected in (("1e-08", 1e-8), ("-2E3", -2000.0), ("4.5e2", 450.0)):
+            with self.subTest(literal=literal):
+                self.task_path.write_bytes(canonical(self.task).replace(
+                    b'"fixture-number"', literal.encode("ascii")))
+                for value in (load_mapping(self.task_path, "task"), load(self.task_path)):
+                    observed = value["training"]["optimizer"]["config"]
+                    self.assertIs(type(observed["ratio"]), float)
+                    self.assertEqual(observed, {**config, "ratio": expected})
+
+        config["ratio"] = "1e-08"
+        self.save()
+        self.assertIn("ratio: 1e-08", self.task_path.read_text())
+        self.assertEqual(load(self.task_path)["training"]["optimizer"]["config"], config)
+        self.assertEqual(yaml.safe_load("ratio: 1e-08"), {"ratio": "1e-08"})
+
+    def test_yaml_flow_document_keeps_identifiers_before_yaml_only_syntax(self):
+        self.task["training"]["optimizer"]["config"] = "fixture-config"
+        self.task_path.write_bytes(canonical(self.task).replace(
+            b'"fixture-config"', b'{"label": Infinity, mode: fixture}'))
+        expected = {"label": "Infinity", "mode": "fixture"}
+        for value in (load_mapping(self.task_path, "task"), load(self.task_path)):
+            self.assertEqual(value["training"]["optimizer"]["config"], expected)
+
+    def test_task_and_goal_reject_duplicate_keys_and_nonfinite_numbers(self):
+        self.task["training"]["optimizer"]["config"] = "fixture-config"
+        encoded = canonical(self.task)
+        for literal, message in (
+            (b'{"eps":1,"eps":2}', "duplicate"),
+            (b'{"eps":1e999}', "Out of range float"),
+            (b'{"eps":NaN}', "non-finite JSON"),
+            (b'{"eps":Infinity}', "non-finite JSON"),
+            (b'{"eps":-Infinity}', "non-finite JSON"),
+            (b'{eps: .nan}', "Out of range float"),
+        ):
+            with self.subTest(literal=literal):
+                self.task_path.write_bytes(encoded.replace(b'"fixture-config"', literal))
+                with self.assertRaisesRegex(GoalError, message):
+                    load_mapping(self.task_path, "task")
+                with self.assertRaisesRegex(TaskError, message):
+                    load(self.task_path)
 
     def test_traversal_escape(self):
         for field, value in (("landing_dir", "../escape"), ("write_paths", ["../escape"]),
