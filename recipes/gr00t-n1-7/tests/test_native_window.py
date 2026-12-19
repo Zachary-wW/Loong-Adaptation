@@ -103,6 +103,7 @@ class Trainer(StepTrainer):
 
 class Experiment:
     Gr00tTrainer = Trainer
+    resume_from_checkpoint = True
 
     def run(self, config):
         trainer = self.Gr00tTrainer(
@@ -112,7 +113,7 @@ class Experiment:
         self.trainer = trainer
         self.callback = NativeCallback()
         trainer.add_callback(self.callback)
-        self.train_result = trainer.train(resume_from_checkpoint=True)
+        self.train_result = trainer.train(resume_from_checkpoint=self.resume_from_checkpoint)
         trainer.save_model()
 
 
@@ -129,7 +130,7 @@ class NativeWindowTests(unittest.TestCase):
         self.directory = Path(temp.name)
         self.experiment = Experiment()
         self.args = SimpleNamespace(
-            output_dir=temp.name, max_steps=10, warmup_ratio=0.05, lr_scheduler_type="cosine",
+            output_dir=temp.name, max_steps=10_000, warmup_ratio=0.05, lr_scheduler_type="cosine",
             seed=42, per_device_train_batch_size=2, train_batch_size=2, dataloader_num_workers=4,
             gradient_accumulation_steps=1, n_gpu=1, optim="adamw_torch", remove_unused_columns=False,
             dataloader_pin_memory=True,
@@ -173,7 +174,7 @@ class NativeWindowTests(unittest.TestCase):
 
         trainer = self.experiment.trainer
         self.assertEqual(trainer.calls, [None])
-        self.assertEqual(trainer.schedule_args, (10, 0.05, "cosine"))
+        self.assertEqual(trainer.schedule_args, (10_000, 0.05, "cosine"))
         self.assertEqual(trainer.state.global_step, 2)
         self.assertEqual(self.experiment.callback.steps, [1, 2])
         self.assertEqual(trainer.callback_handler.callbacks, [self.experiment.callback])
@@ -195,7 +196,8 @@ class NativeWindowTests(unittest.TestCase):
         self.assertEqual([batch["inputs"]["action"] for batch in trainer.seen_batches], [[13, 21], [13, 24]])
 
     def test_existing_checkpoint_or_trainer_state_is_rejected_before_train(self):
-        for name in ("checkpoint-17", "trainer_state.json"):
+        for name, resume_flag in (("checkpoint-17", False), ("trainer_state.json", True)):
+            self.experiment.resume_from_checkpoint = resume_flag
             stale = self.directory / name
             if name.startswith("checkpoint"):
                 stale.mkdir()
@@ -338,3 +340,21 @@ class NativeWindowTests(unittest.TestCase):
         self.assertIs(self.experiment.Gr00tTrainer, Trainer)
         with self.assertRaisesRegex(ValueError, "complete"):
             _ = window.sample_context
+
+    def test_requires_fixed_positive_integer_native_horizon_covering_the_window(self):
+        for max_steps in (-1, 0, True, 3.5, "10000", None, 1):
+            plan = SamplePlan(self.plan.batches[:1]) if max_steps is True else self.plan
+            with self.subTest(max_steps=max_steps), patch.object(self.args, "max_steps", max_steps):
+                with self.assertRaisesRegex(ValueError, "max_steps"):
+                    with observe_native_window(self.experiment, plan):
+                        self.experiment.run(self.config)
+                self.assertEqual(self.experiment.trainer.calls, [])
+                self.assertFalse(self.experiment.trainer.saved)
+                self.assertEqual(self.experiment.trainer.callback_handler.callbacks, [self.experiment.callback])
+
+    def test_native_horizon_equal_to_window_is_supported(self):
+        self.args.max_steps = len(self.plan.batches)
+        with observe_native_window(self.experiment, self.plan) as window:
+            self.experiment.run(self.config)
+        self.assertEqual(len(window.records), self.args.max_steps)
+        self.assertEqual(self.experiment.trainer.schedule_args, (2, 0.05, "cosine"))

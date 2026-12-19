@@ -13,7 +13,7 @@ training_args = window.training_args
 sample_context = window.sample_context
 ```
 
-窗口只接管该模块的一次 `Gr00tTrainer` 构造和一次原生 `Trainer.train` 调用。创建训练 DataLoader 时临时安装真实样本 ID 数据集和 collator，随后恢复 Trainer 上的原绑定。训练步由 `capture_native` 配合 `split_batch` 去掉 ID 旁路，并按样本计划核对真实消费顺序。正常回调在完成计划最后一个全局 optimizer step 时设置 `should_training_stop`。原生 `TrainingArguments.max_steps`、warmup、scheduler 和已注册回调仍按原配置运行。提前停止、跳过更新、实际 worker 或 batch 漂移、样本顺序不符、额外 Trainer 或训练调用均无法发布结果。[样本身份](IDENTITY.md) · [loss 采集](BASE.md)
+窗口只接管该模块的一次 `Gr00tTrainer` 构造和一次原生 `Trainer.train` 调用。创建训练 DataLoader 时临时安装真实样本 ID 数据集和 collator，随后恢复 Trainer 上的原绑定。训练步由 `capture_native` 配合 `split_batch` 去掉 ID 旁路，并按样本计划核对真实消费顺序。正常回调在完成计划最后一个全局 optimizer step 时设置 `should_training_stop`。原生 `TrainingArguments.max_steps` 必须是至少覆盖窗口长度的正整数，按 epoch 训练的模式会在调用 `Trainer.train` 前被拒绝。总步数、warmup、scheduler 和已注册回调仍按原配置运行。例如，原生 10,000 总步和 500 步预热不会随窗口截短。提前停止、跳过更新、实际 worker 或 batch 漂移、样本顺序不符、额外 Trainer 或训练调用均无法发布结果。[样本身份](IDENTITY.md) · [loss 采集](BASE.md)
 
 操作者需要为原生 experiment 提供本次独占的新输出目录及清理路径。核对的是 Trainer 实际输出目录，包含原生按 experiment name 派生的子目录。入口可在 Trainer 构造前写配置和处理器文件。窗口在训练前拒绝已有 checkpoint、已有 `trainer_state.json`、显式恢复路径和非零训练进度。原生 `resume_from_checkpoint=True` 在查明没有 checkpoint 后按 fresh 传递 `None`。原生保存和收尾保持有效，包括训练后的最终模型保存。窗口不会清理输出。
 

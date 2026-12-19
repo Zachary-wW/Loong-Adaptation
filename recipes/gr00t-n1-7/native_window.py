@@ -73,8 +73,8 @@ def _run_window(trainer, native_train, plan, resume_from_checkpoint, kwargs):
         )
 
     steps = len(plan.batches)
-    if 0 < args.max_steps < steps:
-        raise ValueError("native max_steps is shorter than the sample window")
+    if type(args.max_steps) is not int or args.max_steps < steps:
+        raise ValueError(f"native max_steps must be a positive integer at least {steps}; got {args.max_steps!r}")
     context = _sample_context(trainer.train_dataset, args)
     _check_context(trainer.train_dataset, context, args, args.train_batch_size,
                    trainer.multiprocessing_context)
