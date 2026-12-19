@@ -134,7 +134,7 @@ python3 -m scripts.rsi verify runs/rsi-placement
 
 | 我想了解 | 入口 |
 | --- | --- |
-| 如何新增模型配方 | [接入指南](docs/onboarding.md) · [GigaBrain 目录](recipes/giga-brain07/) |
+| 如何新增模型配方 | [接入指南](docs/onboarding.md) · [GigaBrain 目录](recipes/giga-brain07/) · [GR00T N1.7 输入预检](recipes/gr00t-n1-7/README.md) |
 | 架构与设计取舍 | [适配目标](docs/design/model-adaptation-goal.md) · [架构与边界](docs/design/implementation-plan.md) · [Clawo 进程模型](docs/design/clawo-embedded.md) |
 | 如何运行测试与复核证据 | [CPU 测试](docs/local-cpu-testing.md) · [验证指南](docs/validation.md) |
 | 如何提交问题或改动 | [贡献指南](CONTRIBUTING.md) · [新建 Issue](https://github.com/Zachary-wW/Loong-Adaptation/issues/new/choose) · [发布记录](CHANGELOG.md) |
