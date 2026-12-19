@@ -1,12 +1,13 @@
 """Write GR00T N1.7 BASE artifacts from observed native training."""
 
 from collections.abc import Mapping
+from contextlib import ExitStack
 import json
 import math
 import os
 from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile
 
 from native_capture import StepObservation
 
@@ -105,22 +106,25 @@ def _json(value):
 
 
 def _publish(output, payloads):
-    with TemporaryDirectory(prefix=".native-evidence-", dir=output) as directory:
-        staging = Path(directory)
+    with ExitStack() as stack:
+        staged = {}
         for name, payload in payloads.items():
-            (staging / name).write_bytes(payload)
+            stream = stack.enter_context(NamedTemporaryFile(prefix=".native-evidence-", dir=output))
+            stream.write(payload)
+            stream.flush()
+            staged[name] = Path(stream.name)
 
         try:
-            for name in payloads:
-                os.link(staging / name, output / name)
+            for name, source in staged.items():
+                os.link(source, output / name)
         except BaseException:
-            for name in payloads:
+            for name, source in staged.items():
                 target = output / name
                 try:
                     identity = target.lstat()
                 except FileNotFoundError:
                     continue
-                if os.path.samestat(identity, (staging / name).stat()):
+                if os.path.samestat(identity, source.stat()):
                     target.unlink()
             raise
 

@@ -1,7 +1,9 @@
 from dataclasses import replace
 from enum import Enum
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -105,6 +107,22 @@ class NativeEvidenceTests(unittest.TestCase):
         effective = json.loads((self.output / "effective.json").read_text())
         self.assertEqual(effective, {"training": actual, "assets": self.assets})
         self.assertEqual({name: (self.output / name).read_bytes() for name in self.logs}, self.logs)
+
+    def test_publishes_with_same_directory_links_only(self):
+        link = os.link
+
+        def guarded_link(source, target):
+            if Path(source).parent != Path(target).parent:
+                raise OSError(errno.EXDEV, "cross-directory links are restricted")
+            return link(source, target)
+
+        with patch("native_evidence.os.link", side_effect=guarded_link):
+            self.write()
+        self.assertEqual(
+            self.snapshot().keys(),
+            self.logs.keys() | {"effective.json", "samples.json", "metrics.jsonl"},
+        )
+        self.assertEqual(len(collect(self.output, self.contract)), 2)
 
     def test_rejects_partial_out_of_order_or_malformed_records_without_output(self):
         first, second = self.records
