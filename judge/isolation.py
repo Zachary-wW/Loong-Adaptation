@@ -2,13 +2,20 @@
 
 import os
 import stat
+import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from task import TaskError
 from task.preflight import sha256_file
 from task.schema import fields, require, text
 
 from .model import sha256
+
+
+class CpuSandboxUnavailable(TaskError):
+    """The configured CPU isolation could not start a trusted probe."""
 
 
 @dataclass(frozen=True)
@@ -35,16 +42,35 @@ class CpuSandbox:
                 and os.access(self.executable, os.X_OK) and sha256_file(self.executable) == self.digest,
                 "bubblewrap executable changed or is not safe to run")
 
+    def _namespace_args(self) -> list[str]:
+        return [str(self.executable), "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-net",
+                "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+                "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+                "--symlink", "usr/lib64", "/lib64", "--dev", "/dev", "--tmpfs", "/tmp"]
+
+    def preflight(self, *, cwd: Path, env: dict[str, str], deadline: float) -> None:
+        self.verify()
+        timeout = min(deadline - time.monotonic(), 5)
+        require(timeout > 0, "fixture wall-time budget exhausted before CPU sandbox preflight")
+        argv = [*self._namespace_args(), "--chdir", "/", "--clearenv", "--", "/usr/bin/true"]
+        try:
+            probe = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   timeout=timeout, start_new_session=True)
+        except subprocess.TimeoutExpired:
+            raise CpuSandboxUnavailable("CPU sandbox unavailable: namespace preflight timed out") from None
+        except OSError:
+            raise CpuSandboxUnavailable("CPU sandbox unavailable: namespace preflight could not start") from None
+        if probe.returncode:
+            raise CpuSandboxUnavailable(f"CPU sandbox unavailable: namespace preflight exited {probe.returncode}")
+
     def command(self, python: str, collector: Path, snapshot: Path, contract: Path, output: Path,
                 assets: list[Path], check_args: list[str]) -> list[str]:
         self.verify()
         # This layout deliberately admits only system Python, no host venv or devices.
         require(Path(python).is_relative_to("/usr/bin") and Path(python).resolve().is_relative_to("/usr/bin"),
                 "isolated CPU TARGET requires system Python under /usr/bin")
-        argv = [str(self.executable), "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-net",
-                "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
-                "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
-                "--symlink", "usr/lib64", "/lib64", "--dev", "/dev", "--tmpfs", "/tmp",
+        argv = [*self._namespace_args(),
                 "--ro-bind", str(snapshot), "/inputs/snapshot", "--ro-bind", str(collector), "/inputs/collector.py",
                 "--ro-bind", str(contract), "/inputs/task.yaml", "--bind", str(output), "/output", "--chdir", "/output",
                 "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",

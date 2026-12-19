@@ -43,6 +43,8 @@ For an unsandboxed `local_fixture`, Judge invokes `[frozen_target_python, "-I", 
 
 With `cpu_sandbox`, bubblewrap launches the collector in a separate user, PID, mount, and network namespace. It mounts the snapshot, collector, frozen contract, and declared assets read-only. Only the attempt output and scratch space are writable. It does not mount the Judge root, receipts, host process tree, or GPU devices. The path requires Linux and system Python under `/usr/bin`. It neither establishes trusted observation for untrusted model code nor authorizes a formal run. Set `MODELADAPTER_TEST_BWRAP` to a canonical binary path to run `tests.judge.test_cpu_isolation`.
 
+Before each isolated fixture launch, Judge runs a bounded system command with the same namespace flags and base mounts. If that probe fails, the check reports `ERROR` with `CPU sandbox unavailable` before starting the collector. The probe uses the fixture wall-time budget. Check whether the Linux environment permits bubblewrap to create the required namespaces when you see this error. Judge discards both probe and collector stdout and stderr.
+
 ## Protected TARGET evidence
 
 `python -m task target` owns the GPU launch. The Judge must not invoke it. For `official_target`, `run.json.target` names the protected evidence directory and pins `target-record.json`. The Judge verifies:

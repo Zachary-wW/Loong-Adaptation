@@ -16,6 +16,7 @@ from task.schema import canonical, fields, finite_scalar, require, validate_comp
 
 from .bindings import (DATA_FIELDS, FIXTURE, FUNCTIONAL_FIELDS, TARGET, Run, raw_identity, read_bytes,
                        subdir)
+from .isolation import CpuSandboxUnavailable
 from .model import Attempt, Status, Verdict
 
 MAX_TARGET_REPETITIONS = 32
@@ -57,8 +58,14 @@ def launch(run: Run, check: str, attempt: Attempt, ordinal: int, evidence: Evide
     else:
         argv = [python, "-I", "-B", str(run.collector), "--snapshot", str(run.snapshot),
                 "--output-dir", str(output), "--contract", str(contract), *check_args]
-    remaining = min(run.timeout, deadline - time.monotonic())
+    started = time.monotonic()
+    remaining = min(run.timeout, deadline - started)
     require(remaining > 0, "fixture wall-time budget exhausted before launch")
+    if run.sandbox:
+        launch_deadline = started + remaining
+        run.sandbox.preflight(cwd=output, env=env, deadline=launch_deadline)
+        remaining = launch_deadline - time.monotonic()
+        require(remaining > 0, "fixture wall-time budget exhausted after CPU sandbox preflight")
     process = subprocess.Popen(argv, cwd=output, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                stdin=subprocess.DEVNULL, start_new_session=True)
     error = None
@@ -196,6 +203,8 @@ def numerics(run: Run, attempt: Attempt, evidence: Evidence, deadline: float) ->
             require(decode_json(raw["samples.json"]) == contract["training"]["sample_ids_by_rank"],
                     "observed TARGET samples differ from the freeze")
             extrema(target, metric_rows(raw["metrics.jsonl"], contract))
+        except CpuSandboxUnavailable:
+            raise
         except (TaskError, OSError, ValueError) as exc:
             label = ("protected TARGET numeric evidence is not comparable" if run.mode == TARGET
                      else "TARGET numeric evidence is not comparable")
