@@ -19,4 +19,16 @@ sample_context = window.sample_context
 
 只有整个 `with` 正常退出后才能读取 `window.records`，其内容是完整的 `StepObservation` 元组。`window.training_args` 是本次原生 Trainer 的实际参数，`window.sample_context` 来自实际训练数据集和 Trainer。调用方还需将两者与批准输入核对。样本计划仅含有序 ID，不能单独证明数据集或其他配置的身份。
 
-模块只返回内存观测。当前验证使用本地标准库假 Trainer，覆盖原生式回调、采样 ID 与 loss 组装、恢复拒绝和异常还原。真实训练环境、资产绑定和受保护证据发布仍需按契约验证。[接口与验收协议](../../docs/contracts.md)
+## 全窗吞吐日志
+
+整个实验正常返回且观测窗口核对成功后，stdout 输出一条以 `GR00T_WINDOW_THROUGHPUT ` 开头的 JSON 日志。它使用原生 `TrainOutput.metrics["train_runtime"]`，沿用 Trainer 汇总日志的训练耗时口径。从完成的 records 数步，并逐步合计实际消费的样本 ID。Trainer 的两项汇总速率 `train_steps_per_second` 和 `train_samples_per_second` 在 Transformers 4.57.3 提前停止时仍以计划训练量为分子，本日志忽略这两个字段，原生返回对象和指标保持原样。
+
+算例采用计划 10,000 步、实际完成 2 步、每步消费 32 个样本。假设原生耗时为 2 秒，得到 64 个样本、32 样本/s 和 1 步/s。
+
+```text
+GR00T_WINDOW_THROUGHPUT {"completed_steps":2,"consumed_samples":64,"runtime_seconds":2.0,"steps_per_second":1.0,"samples_per_second":32.0}
+```
+
+耗时缺失、非有限或非正，或者原生返回的 `global_step` 与记录数不符时，省略该日志。失败和不完整窗口也不输出速率。全窗吞吐无法推算步时中位数。该日志用于诊断，正式性能数据需按各自的验收协议采集。
+
+模块在内存中提供观测记录。当前验证使用本地标准库假 Trainer，覆盖原生式回调、采样 ID 与 loss 组装、恢复拒绝和异常还原。真实训练环境、资产绑定和受保护证据发布仍需按契约验证。[接口与验收协议](../../docs/contracts.md)

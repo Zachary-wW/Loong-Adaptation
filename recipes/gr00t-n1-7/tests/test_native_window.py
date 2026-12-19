@@ -1,6 +1,9 @@
 """Exercise native window assembly through a synthetic experiment and Trainer."""
 
-from itertools import islice
+from contextlib import redirect_stdout
+from io import StringIO
+from itertools import islice, repeat
+import json
 from pathlib import Path
 import re
 import sys
@@ -98,7 +101,7 @@ class Trainer(StepTrainer):
             control = self.update(next(iterator), control)
             if control.should_training_stop:
                 break
-        return "native train result"
+        return getattr(self.args, "train_output", "native train result")
 
 
 class Experiment:
@@ -303,15 +306,17 @@ class NativeWindowTests(unittest.TestCase):
 
     def test_native_save_exception_retains_native_error_and_hides_the_window(self):
         failure = RuntimeError("native save failed")
+        self.args.train_output = SimpleNamespace(global_step=2, metrics={"train_runtime": 2.0})
 
         def fail_save(_trainer):
             raise failure
 
-        with patch.object(Trainer, "save_model", fail_save):
+        with patch.object(Trainer, "save_model", fail_save), redirect_stdout(StringIO()) as output:
             with self.assertRaises(RuntimeError) as caught:
                 with observe_native_window(self.experiment, self.plan) as window:
                     self.experiment.run(self.config)
         self.assertIs(caught.exception, failure)
+        self.assertEqual(output.getvalue(), "")
         with self.assertRaisesRegex(ValueError, "complete"):
             _ = window.records
         trainer = self.experiment.trainer
@@ -358,3 +363,89 @@ class NativeWindowTests(unittest.TestCase):
             self.experiment.run(self.config)
         self.assertEqual(len(window.records), self.args.max_steps)
         self.assertEqual(self.experiment.trainer.schedule_args, (2, 0.05, "cosine"))
+
+    def test_window_throughput_uses_completed_counts_and_preserves_native_output(self):
+        class WiderMixture(Mixture):
+            def __iter__(self):
+                for sample in super().__iter__():
+                    yield from repeat(sample, 16)
+
+        mixture = WiderMixture()
+        mixture.__dict__.update(vars(self.dataset))
+        self.config.dataset = mixture
+        self.args.train_batch_size = self.args.per_device_train_batch_size = 32
+        plan = SamplePlan(tuple(tuple(sample for sample in batch for _ in range(16))
+                                for batch in self.plan.batches))
+        original_metrics = {
+            "train_runtime": 2.0,
+            "train_steps_per_second": 5000.0,
+            "train_samples_per_second": 160000.0,
+        }
+        self.args.train_output = SimpleNamespace(global_step=2, metrics=original_metrics.copy())
+        with redirect_stdout(StringIO()) as output:
+            with observe_native_window(self.experiment, plan) as window:
+                self.experiment.run(self.config)
+                self.assertEqual(output.getvalue(), "")
+        line, = output.getvalue().splitlines()
+        prefix, payload = line.split(" ", 1)
+        self.assertEqual(prefix, "GR00T_WINDOW_THROUGHPUT")
+        self.assertEqual(json.loads(payload), {
+            "completed_steps": 2, "consumed_samples": 64, "runtime_seconds": 2.0,
+            "steps_per_second": 1.0, "samples_per_second": 32.0,
+        })
+        self.assertIs(self.experiment.train_result, self.args.train_output)
+        self.assertEqual(self.experiment.train_result.metrics, original_metrics)
+        self.assertEqual(sum(len(record.sample_ids) for record in window.records), 64)
+
+
+    def test_invalid_timing_or_conflicting_step_totals_do_not_change_success(self):
+        invalid_outputs = [
+            None,
+            SimpleNamespace(global_step=2),
+            SimpleNamespace(global_step=2, metrics=None),
+            SimpleNamespace(global_step=2, metrics={}),
+            SimpleNamespace(metrics={"train_runtime": 2.0}),
+            *(SimpleNamespace(global_step=2, metrics={"train_runtime": value}) for value in (
+                None, True, "2", 0, -1, float("nan"), float("inf"), -float("inf"), 5e-324, 10**400,
+            )),
+            *(SimpleNamespace(global_step=step, metrics={"train_runtime": 2.0})
+              for step in (1, 10_000, 2.0, True)),
+        ]
+        for index, native_output in enumerate(invalid_outputs):
+            with self.subTest(case=index), redirect_stdout(StringIO()) as output:
+                self.args.train_output = native_output
+                with observe_native_window(self.experiment, self.plan) as window:
+                    self.experiment.run(self.config)
+                self.assertEqual(output.getvalue(), "")
+                self.assertEqual(len(window.records), 2)
+                self.assertIs(self.experiment.train_result, native_output)
+
+    def test_incomplete_window_emits_no_throughput_with_valid_native_timing(self):
+        self.args.train_output = SimpleNamespace(global_step=1, metrics={"train_runtime": 2.0})
+        original = NativeCallback.on_step_end
+
+        def stop_early(callback, args, state, control, **kwargs):
+            original(callback, args, state, control, **kwargs)
+            control.should_training_stop = True
+            return control
+
+        with patch.object(NativeCallback, "on_step_end", stop_early), redirect_stdout(StringIO()) as output:
+            with self.assertRaisesRegex(ValueError, "incomplete sample window"):
+                with observe_native_window(self.experiment, self.plan) as window:
+                    self.experiment.run(self.config)
+        self.assertEqual(output.getvalue(), "")
+        with self.assertRaisesRegex(ValueError, "complete"):
+            _ = window.records
+
+    def test_stdout_failure_does_not_discard_a_valid_window(self):
+        self.args.train_output = SimpleNamespace(global_step=2, metrics={"train_runtime": 2.0})
+
+        class ClosedStdout:
+            def write(self, _value):
+                raise BrokenPipeError()
+
+        with redirect_stdout(ClosedStdout()):
+            with observe_native_window(self.experiment, self.plan) as window:
+                self.experiment.run(self.config)
+        self.assertEqual(len(window.records), 2)
+        self.assertIs(self.experiment.train_result, self.args.train_output)

@@ -1,7 +1,10 @@
 """Observe one prefix of the GR00T N1.7 native experiment."""
 
-from contextlib import ExitStack, contextmanager
+from collections.abc import Mapping
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
+import json
+import math
 from pathlib import Path
 from unittest.mock import patch
 
@@ -129,6 +132,38 @@ def _run_window(trainer, native_train, plan, resume_from_checkpoint, kwargs):
     return returned, _Result(capture.records, args, context)
 
 
+def _log_throughput(train_output, records):
+    steps = len(records)
+    reported_step = getattr(train_output, "global_step", None)
+    metrics = getattr(train_output, "metrics", None)
+    if not steps or type(reported_step) is not int or reported_step != steps or not isinstance(metrics, Mapping):
+        return
+    runtime = metrics.get("train_runtime")
+    if type(runtime) not in (int, float) or runtime <= 0:
+        return
+    try:
+        runtime = float(runtime)
+    except OverflowError:
+        return
+    if not math.isfinite(runtime):
+        return
+
+    samples = sum(len(record.sample_ids) for record in records)
+    steps_per_second = steps / runtime
+    samples_per_second = samples / runtime
+    if not (math.isfinite(steps_per_second) and math.isfinite(samples_per_second)):
+        return
+    payload = {
+        "completed_steps": steps,
+        "consumed_samples": samples,
+        "runtime_seconds": runtime,
+        "steps_per_second": steps_per_second,
+        "samples_per_second": samples_per_second,
+    }
+    with suppress(OSError, ValueError):
+        print("GR00T_WINDOW_THROUGHPUT " + json.dumps(payload, allow_nan=False))
+
+
 @contextmanager
 def observe_native_window(experiment_module, plan: SamplePlan):
     """Install the recipe on the one Trainer built by experiment_module.run."""
@@ -137,7 +172,7 @@ def observe_native_window(experiment_module, plan: SamplePlan):
     window = _Window()
     native_trainer = experiment_module.Gr00tTrainer
     constructions = calls = 0
-    result = None
+    train_output = result = None
 
     with ExitStack() as stack:
         def construct(*args, **kwargs):
@@ -149,12 +184,12 @@ def observe_native_window(experiment_module, plan: SamplePlan):
             native_train = trainer.train
 
             def train(resume_from_checkpoint=None, **kwargs):
-                nonlocal calls, result
+                nonlocal calls, result, train_output
                 calls += 1
                 if calls != 1:
                     raise ValueError("native window requires exactly one Trainer.train call")
-                returned, result = _run_window(trainer, native_train, plan, resume_from_checkpoint, kwargs)
-                return returned
+                train_output, result = _run_window(trainer, native_train, plan, resume_from_checkpoint, kwargs)
+                return train_output
 
             stack.enter_context(patch.object(trainer, "train", train))
             return trainer
@@ -164,3 +199,4 @@ def observe_native_window(experiment_module, plan: SamplePlan):
     if constructions != 1 or calls != 1 or result is None:
         raise ValueError("native window requires one complete Gr00tTrainer training call")
     window._result = result
+    _log_throughput(train_output, result.records)
