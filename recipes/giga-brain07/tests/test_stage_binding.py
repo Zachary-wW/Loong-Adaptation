@@ -694,6 +694,36 @@ cuda = SimpleNamespace(is_available=lambda: False)
             self.assertEqual(main(["collector.py"]), 2)
         execv.assert_not_called()
 
+    def test_cuda_probe_exposes_language_module_to_triton_jit(self):
+        import runpy
+        from types import ModuleType
+        from unittest.mock import patch
+
+        launch = runpy.run_path(str(STAGE.with_name("launch_fsdp2.py")))
+        triton = ModuleType("triton")
+        language = ModuleType("triton.language")
+        language.constexpr = object()
+        triton.language = language
+
+        class KernelCaptured(Exception):
+            pass
+
+        def jit(kernel):
+            self.assertIs(kernel.__globals__.get("tl"), language)
+            raise KernelCaptured
+
+        triton.jit = jit
+        driver = ModuleType("triton.backends.nvidia.driver")
+        driver.CudaUtils = lambda: None
+        modules = {
+            "torch": ModuleType("torch"),
+            "triton": triton,
+            "triton.language": language,
+            "triton.backends.nvidia.driver": driver,
+        }
+        with patch.dict(sys.modules, modules), self.assertRaises(KernelCaptured):
+            launch["check_cuda_build"]()
+
     def test_discovery_record_must_be_consistent_before_staging(self):
         allocation = self.root / "allocation.json"
         valid = {"status": "available", "devices": [2], "uuids": ["GPU-primary"], "samples": 3,

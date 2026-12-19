@@ -23,6 +23,9 @@ FSDP_SETTINGS = {
 
 
 def check_cuda_build() -> None:
+    # Triton resolves DSL symbols through the kernel function's globals.
+    global tl
+
     import torch
     import triton
     import triton.language as tl
