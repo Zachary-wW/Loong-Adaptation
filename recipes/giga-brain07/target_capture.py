@@ -1,11 +1,9 @@
 """Record actual per-rank GigaBrain TARGET training observations.
 
-Candidate training must vendor this file, or equivalent code, and call it from
-the native training process.  This module deliberately imports only the Python
-standard library so it cannot replace or bypass the candidate's trainer.
-
-The formal collector reads the files written here.  It never derives TARGET
-samples or training settings from the frozen task after a run.
+The split Trainer rank entry uses this module from the packaged collector.
+Legacy launchers can call it from the native training process. The collector
+reads the rank files to verify the observed TARGET samples and training settings
+against the frozen task.
 """
 
 from __future__ import annotations

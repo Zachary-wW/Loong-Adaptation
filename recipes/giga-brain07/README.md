@@ -31,7 +31,7 @@ python3 -B recipes/giga-brain07/framework_layout.py --target "$root/LoongForge"
 
 ```sh
 set -e
-for test_file in test_prepare_config.py test_giga07_sample_plan.py test_native_giga07.py test_stage_binding.py test_target_collector.py; do
+for test_file in test_prepare_config.py test_giga07_sample_plan.py test_native_giga07.py test_stage_binding.py test_target_collector.py test_split_target.py; do
   env -u BASH_ENV -u ENV CUDA_VISIBLE_DEVICES= PYTHONNOUSERSITE=1 \
     python3 -B -m unittest discover -s recipes/giga-brain07/tests -p "$test_file" -q
 done
@@ -99,7 +99,24 @@ MODELADAPTER_PYTHON="$base_python" scripts/run.sh preflight \
 
 数值采集不再把冻结任务中的样本计划、训练参数或日志文本当作观测证据。[`target_collector.py`](target_collector.py) 的 `numerics` 检查会读取每个 rank 的运行时观测文件，严格核对 rank/world size、每一步消耗的样本 ID、生效训练参数、资产摘要和第 0 步到第 `steps - 1` 步的 optimizer 完成记录。任一步、任一 rank 缺失或漂移都会阻止 `samples.json`、`effective.json` 和 `metrics.jsonl` 发布；`train.log`、`metrics.jsonl` 或舍入后的 loss 日志不能作为回退来源。
 
-候选训练实现必须记录真实运行过程。可以使用 [`target_capture.py`](target_capture.py) 记录每个 rank 的运行时观测，并将它随候选实现一起提供；如果候选已有等价实现，则必须写出相同的字段和语义：
+### Split Trainer
+
+由可信 Runtime 在准备 TARGET 绑定时从已审查的配方生成采集包。指定全新的输出文件，计算整个文件的 SHA-256，将路径和摘要填入 TARGET 绑定的 `collector`。如 Judge 运行记录要求文件名为 `collector.py`，可直接用该名称打包。Python 按文件内容加载 zipapp。
+
+```sh
+python3 -B recipes/giga-brain07/package_target_collector.py "$collector_path"
+shasum -a 256 "$collector_path"
+```
+
+Task 将这个文件只读挂载为 `/inputs/collector.py`。采集器用单节点 torchrun 和沙箱内的回环地址启动各 rank。每个 rank 从同一个包进入 [`split_target.py`](split_target.py)，执行候选快照中的 `loongforge/train.py`。启动前核对 GPU 掩码与 rank，Trainer 初始化后核对实际设备、加载器、AdamW 和调度器。受保护的采集包由 Runtime 管理。
+
+采集器在 `_train_forward` 入口读取实际 batch 的样本 ID，在 `_backward_loss` 内读取同步那一批传给 `Tensor.backward` 的标量，并在原生 `optimizer.step` 成功返回后记录更新。梯度累积时按 forward 顺序收集全部微批的样本。采集器从实际 Trainer 和数据配置读取训练输入路径。BASE 使用的 `config`、`approved_config` 和 `probe` 单独按冻结挂载计算摘要。
+
+每个 rank 在原生入口成功退出且完成整个窗口后写一个 JSON 文件。Collector 等 torchrun 成功退出后核对全部 rank 的文件并发布采集产物。正式验收由独立 Judge 按冻结契约复核 Task 发布的受保护证据。候选快照和接入点由可信 Runtime 审查，因为采集助手和候选训练代码在同一个 rank 进程中运行。CPU 夹具覆盖打包、入口、观测和拒绝路径。CUDA、FSDP、真实训练数值及正式验收需另行验证。
+
+### 旧版 Launcher
+
+旧布局继续通过候选 launcher 启动。候选可在原生训练进程中调用 [`target_capture.py`](target_capture.py)，或提供写出相同字段和语义的实现。
 
 - `training` 是 Launcher/Trainer 实际解析并生效的训练参数，不能从冻结任务直接复制。除 `sample_ids_by_rank` 外的键必须与契约中的 `training` 完全一致，包括 seed、精度、micro batch、梯度累积、world size、optimizer、scheduler、步窗口和 step unit。
 - `assets` 覆盖契约中的每个资产键，值为实际使用的绝对路径及 SHA-256，或由助手计算文件/目录指纹。路径和摘要必须与冻结资产一致。

@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest import mock
+from zipimport import zipimporter
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "target_collector.py"
 CAPTURE_PATH = Path(__file__).resolve().parents[1] / "target_capture.py"
@@ -130,8 +131,21 @@ class TargetCollectorMappingTest(unittest.TestCase):
         with self.assertRaisesRegex(collector.CollectorError, "entry"):
             collector._training_command(self.contract, self.root, self.output, ["3"])
         (self.root / "loongforge/train.py").touch()
-        cmd = collector._training_command(self.contract, self.root, self.output, ["3"])
+        with self.assertRaisesRegex(collector.CollectorError, "requires a collector built"):
+            collector._training_command(self.contract, self.root, self.output, ["3"])
+
+        packager = _load_module("giga07_packager", MODULE_PATH.with_name("package_target_collector.py"))
+        mounted = self.root / "collector.py"
+        packager.package(mounted)
+        with mock.patch.object(collector, "__loader__", zipimporter(str(mounted))):
+            cmd = collector._training_command(self.contract, self.root, self.output, ["3"])
         self.assertEqual(_flag_value(cmd, "--nproc-per-node"), "1")
+        self.assertEqual(_flag_value(cmd, "--master-addr"), "127.0.0.1")
+        worker = cmd.index("--no-python") + 1
+        self.assertEqual(cmd[worker:worker + 6], [
+            sys.executable, "-I", "-B", str(mounted.resolve()), "--split-worker",
+            str(self.root.resolve() / "loongforge/train.py"),
+        ])
         self.assertEqual(_flag_value(cmd, "--train-iters"), "3")
         self.assertEqual(_flag_value(cmd, "--training-phase"), "sft")
         self.assertNotIn("--trainer-type", cmd)
