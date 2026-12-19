@@ -53,21 +53,25 @@ def launch(run: Run, check: str, attempt: Attempt, ordinal: int, evidence: Evide
     contract = run.frozen / "task.yaml"
     check_args = ["--check-id", check, "--attempt-id", attempt.attempt_id, "--repetition", str(ordinal)]
     if run.sandbox:
+        launch_deadline = min(deadline, time.monotonic() + run.timeout)
         argv = run.sandbox.command(python, run.collector, run.snapshot, contract, output,
-                                   [Path(asset["path"]) for asset in run.contract["assets"].values()], check_args)
+                                   [Path(asset["path"]) for asset in run.contract["assets"].values()], check_args,
+                                   probe_deadline=launch_deadline)
+        remaining = launch_deadline - time.monotonic()
+        if remaining <= 0:
+            raise CpuSandboxUnavailable("fixture wall-time budget exhausted after CPU sandbox preflight")
     else:
         argv = [python, "-I", "-B", str(run.collector), "--snapshot", str(run.snapshot),
                 "--output-dir", str(output), "--contract", str(contract), *check_args]
-    started = time.monotonic()
-    remaining = min(run.timeout, deadline - started)
-    require(remaining > 0, "fixture wall-time budget exhausted before launch")
-    if run.sandbox:
-        launch_deadline = started + remaining
-        run.sandbox.preflight(cwd=output, env=env, deadline=launch_deadline)
-        remaining = launch_deadline - time.monotonic()
-        require(remaining > 0, "fixture wall-time budget exhausted after CPU sandbox preflight")
-    process = subprocess.Popen(argv, cwd=output, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               stdin=subprocess.DEVNULL, start_new_session=True)
+        remaining = min(run.timeout, deadline - time.monotonic())
+        require(remaining > 0, "fixture wall-time budget exhausted before launch")
+    try:
+        process = subprocess.Popen(argv, cwd=output, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   stdin=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        if run.sandbox:
+            raise CpuSandboxUnavailable(str(exc)) from exc
+        raise
     error = None
     try:
         process.wait(timeout=remaining)
