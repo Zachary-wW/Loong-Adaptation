@@ -114,6 +114,14 @@ shasum -a 256 "$collector_path"
 
 Task 将这个文件只读挂载为 `/inputs/collector.py`。采集器用单节点 torchrun 和沙箱内的回环地址启动各 rank。每个 rank 从同一个包进入 [`split_target.py`](split_target.py)，执行候选快照中的 `loongforge/train.py`。启动前核对 GPU 掩码与 rank，Trainer 初始化后核对实际设备、加载器、AdamW 和调度器。受保护的采集包由 Runtime 管理。
 
+Split TARGET 采集器直接从冻结合同构造原生训练参数。单 rank 快照通过 `examples/giga_brain07/finetuning/native-a2d-cli-v1` 声明支持新版 A2D CLI 时，Functional 与 Data 使用 Trainer 的 CPU loader，Numerics 通过受保护的 rank 入口使用 `--pretrained-checkpoint` 加载绑定权重。训练停止步和 LR 调度跨度分别绑定。已有多 rank 合同继续使用原来的数据与权重参数。
+
+在 macOS 上可单独验证候选示例的 `--print-argv` 输出。以下 CPU 测试在禁用写入和网络的本机沙箱中运行该模式，将输出与采集器构造的参数逐项比较。
+
+```sh
+M01_CURRENT_CANDIDATE=/path/to/M01 python3 -B -m unittest discover -s recipes/giga-brain07/tests -p test_target_collector.py -q
+```
+
 采集器在 `_train_forward` 入口读取实际 batch 的样本 ID，在 `_backward_loss` 内读取同步那一批传给 `Tensor.backward` 的标量，并在原生 `optimizer.step` 成功返回后记录更新。梯度累积时按 forward 顺序收集全部微批的样本。采集器从实际 Trainer 和数据配置读取训练输入路径。BASE 使用的 `config`、`approved_config` 和 `probe` 单独按冻结挂载计算摘要。
 
 每个 rank 在原生入口成功退出且完成整个窗口后写一个 JSON 文件。Collector 等 torchrun 成功退出后核对全部 rank 的文件并发布采集产物。正式验收由独立 Judge 按冻结契约复核 Task 发布的受保护证据。候选快照和接入点由可信 Runtime 审查，因为采集助手和候选训练代码在同一个 rank 进程中运行。CPU 夹具覆盖打包、入口、观测和拒绝路径。CUDA、FSDP、真实训练数值及正式验收需另行验证。

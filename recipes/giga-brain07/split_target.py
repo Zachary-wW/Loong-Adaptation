@@ -325,6 +325,11 @@ def _run_native(entry, argv, torch, ranks, references, output, lr_decay_style, o
 def main(argv=None, *, lr_decay_style="giga_warmup_cosine", observe_update=None,
          fresh_checkpoint_path=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--fresh-checkpoint"]:
+        _require(len(argv) >= 3 and fresh_checkpoint_path is None and Path(argv[1]).is_absolute(),
+                 "split TARGET requires an absolute reviewed checkpoint path")
+        fresh_checkpoint_path = argv[1]
+        argv = argv[2:]
     snapshot = Path(os.environ.get("LOONGFORGE_PATH", ""))
     entry = snapshot / "loongforge/train.py"
     _require(snapshot.is_absolute() and snapshot.resolve() == snapshot

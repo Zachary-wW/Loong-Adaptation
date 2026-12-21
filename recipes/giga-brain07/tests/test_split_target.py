@@ -168,8 +168,13 @@ class SplitTargetTest(unittest.TestCase):
             optim=SimpleNamespace(AdamW=AdamW, lr_scheduler=SimpleNamespace(LambdaLR=LambdaLR)),
         )
 
-    def run_entry(self, issue=None):
+    def run_entry(self, issue=None, *, fresh_checkpoint=False):
         trainer = FinetuneTrainer(self.assets, issue)
+        args = [str(self.entry), "--model-name", "giga_brain07"]
+        if fresh_checkpoint:
+            trainer.training_args.pretrained_checkpoint = self.assets["checkpoint"]
+            del trainer.model_cfg.pretrained
+            args[:0] = ["--fresh-checkpoint", self.assets["checkpoint"]]
         builder = ModuleType("loongforge.training.trainer_builder")
         builder.__file__ = str(self.entry.parent / "training/trainer_builder.py")
         builder.build_model_trainer = mock.Mock(return_value=trainer)
@@ -184,12 +189,17 @@ class SplitTargetTest(unittest.TestCase):
         with mock.patch.dict(sys.modules, {builder.__name__: builder, "torch": self.torch}), \
                 mock.patch.dict("os.environ", env, clear=True):
             try:
-                self.assertEqual(split_target.main([str(self.entry), "--model-name", "giga_brain07"]), 0)
+                self.assertEqual(split_target.main(args), 0)
             finally:
                 self.assertIs(builder.build_model_trainer, original)
                 self.assertIs(Tensor.backward, ORIGINAL_BACKWARD)
         builder.build_model_trainer.assert_called_once_with("torch")
         return trainer
+
+    def test_fresh_checkpoint_worker_uses_reviewed_cli_path(self):
+        self.run_entry(fresh_checkpoint=True)
+        report = json.loads((self.output / "rank-0000.json").read_bytes())
+        self.assertEqual(report["assets"]["checkpoint"]["path"], self.assets["checkpoint"])
 
     def test_native_entry_records_actual_batches_guarded_loss_update_and_assets(self):
         trainer = self.run_entry()

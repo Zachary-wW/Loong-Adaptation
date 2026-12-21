@@ -10,16 +10,18 @@ import importlib.util
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest import mock
 from zipimport import zipimporter
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "target_collector.py"
-CAPTURE_PATH = Path(__file__).resolve().parents[1] / "target_capture.py"
+A2D_EXAMPLE = Path("examples/giga_brain07/finetuning/run_giga_brain07_a2d_finetune.sh")
 
 _ORIGINAL_ENV = dict(os.environ)
 
@@ -34,8 +36,14 @@ def _load_module(name: str, path: Path):
     return module
 
 
+sys.path.insert(0, str(MODULE_PATH.parent))
+try:
+    import split_target  # Imported by the collector's single-rank data check.
+    import target_capture
+finally:
+    sys.path.pop(0)
+
 collector = _load_module("giga07_target_collector", MODULE_PATH)
-target_capture = _load_module("giga07_target_capture", CAPTURE_PATH)
 os.environ.clear()
 os.environ.update(_ORIGINAL_ENV)
 
@@ -125,13 +133,118 @@ class TargetCollectorMappingTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
+    def _make_a2d_split_snapshot(self, *, native_a2d=True):
+        for relative in (
+            "loongforge/models/embodied/registry.py",
+            "loongforge/data/embodied/giga_brain07/dataset.py",
+            "loongforge/train.py",
+        ):
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        example = self.root / A2D_EXAMPLE
+        example.parent.mkdir(parents=True)
+        example.write_text("exit 91\n")
+        if native_a2d:
+            (self.root / collector.NATIVE_A2D_CAPABILITY).touch()
+
+    def test_split_numerics_skips_candidate_shell_at_one_and_multiple_ranks(self):
+        self._make_a2d_split_snapshot()
+        packager = _load_module("giga07_a2d_packager", MODULE_PATH.with_name("package_target_collector.py"))
+        mounted = self.root / "collector.py"
+        packager.package(mounted)
+
+        for world_size in (1, 2):
+            with self.subTest(world_size=world_size):
+                contract = _contract(self.root, steps=30, world_size=world_size)
+                assets = {name: entry["path"] for name, entry in contract["assets"].items()}
+                Path(assets["approved_config"]).write_text(json.dumps({"train": {
+                    "activation_checkpointing": True,
+                    "activation_class_names": ["Gemma2DecoderLayerWithExpert__##__26"],
+                }}))
+                devices = ["3", "5"][:world_size]
+                with (
+                    mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": ",".join(devices)}),
+                    mock.patch.object(collector, "__loader__", zipimporter(str(mounted))),
+                    mock.patch.object(collector.subprocess, "run") as preview,
+                    mock.patch.object(collector.subprocess, "Popen") as launch,
+                    mock.patch.object(collector, "_run_command", return_value=0) as execute,
+                    mock.patch.object(collector, "_publish_observations", return_value=(30 * world_size,) * 2) as publish,
+                ):
+                    collector._numerics(contract, self.root, self.output / str(world_size))
+                preview.assert_not_called()
+                launch.assert_not_called()
+                publish.assert_called_once()
+                execute.assert_called_once()
+                cmd, env, cwd, *_ = execute.call_args.args
+                self.assertTrue(cwd.is_dir())
+                self.assertEqual(cmd[:6], [
+                    sys.executable, "-I", "-B", "-m", "torch.distributed.run", "--rdzv-backend",
+                ])
+                self.assertEqual(_flag_value(cmd, "--nproc-per-node"), str(world_size))
+                self.assertEqual(env["CUDA_VISIBLE_DEVICES"], ",".join(devices))
+                self.assertNotIn(str(self.root / A2D_EXAMPLE), cmd)
+                self.assertEqual(_flag_value(cmd, "--train-iters"), "30")
+                self.assertEqual(_flag_value(cmd, "--lr-decay-iters"), "300")
+                entry = str(self.root.resolve() / "loongforge/train.py")
+                rank_args = cmd[cmd.index("--split-worker") + 1:]
+                patterns = _flag_value(cmd, "--activation-checkpoint-module-patterns").split(",")
+                if world_size == 1:
+                    self.assertEqual(rank_args[:3], ["--fresh-checkpoint", assets["checkpoint"], entry])
+                    self.assertEqual(_flag_value(cmd, "--pretrained-checkpoint"), assets["checkpoint"])
+                    self.assertEqual(_flag_value(cmd, "--dataset-path"), assets["dataset"])
+                    self.assertIn("--no-fsdp-cast-forward-inputs", cmd)
+                    self.assertEqual(patterns, [f"policy.paligemma_with_expert.layers.{i}" for i in range(26)])
+                else:
+                    self.assertEqual(rank_args[0], entry)
+                    self.assertIn(f"data.data_path={assets['dataset']}", cmd)
+                    self.assertIn(f"model.pretrained={assets['checkpoint']}", cmd)
+                    self.assertEqual(patterns, [f"paligemma_with_expert.layers.{i}" for i in range(26)])
+
+    def test_current_example_matches_trusted_native_arguments_on_cpu(self):
+        candidate = os.environ.get("M01_CURRENT_CANDIDATE")
+        if not candidate or sys.platform != "darwin":
+            self.skipTest("set M01_CURRENT_CANDIDATE to run the example in the macOS sandbox")
+        snapshot = Path(candidate).resolve(strict=True)
+        contract = _contract(self.root, steps=30)
+        contract["training"]["micro_batch_size"] = 20
+        assets = {name: entry["path"] for name, entry in contract["assets"].items()}
+        Path(assets["approved_config"]).write_text(json.dumps({"train": {
+            "activation_checkpointing": True,
+            "activation_class_names": ["Gemma2DecoderLayerWithExpert__##__26"],
+        }}))
+        env = {
+            "PATH": f"{Path(sys.executable).parent}:{os.defpath}",
+            "CUDA_VISIBLE_DEVICES": "",
+            "MASTER_ADDR": "127.0.0.1",
+            "OUTPUT_DIR": str(self.output),
+            "PRETRAINED_CHECKPOINT": assets["checkpoint"],
+            "DATA_PATH": assets["dataset"],
+            "TOKENIZER_PATH": assets["tokenizer"],
+            "FAST_TOKENIZER_PATH": assets["fast_tokenizer"],
+            "NORM_STATS_PATH": assets["norm_stats"],
+            "VIDEO_BACKEND": "torchcodec",
+        }
+        plan = json.loads(subprocess.check_output([
+            "/usr/bin/sandbox-exec", "-p",
+            '(version 1) (allow default) (deny file-write*) (deny network*)',
+            "/bin/bash", str(snapshot / A2D_EXAMPLE), "--print-argv",
+            "data.enable_image_aug=false", "model.enable_next_token_prediction=true", "model.llm_loss_weight=0.0",
+        ], env=env, text=True, timeout=15))
+        entry = str(snapshot / "loongforge/train.py")
+        self.assertTrue(collector._uses_native_a2d(contract, snapshot))
+        self.assertEqual(plan["argv"][plan["argv"].index(entry) + 1:], collector._native_arguments(
+            contract, self.output, split_layout=True, steps=30, native_a2d=True,
+        ))
+
     def test_split_layout_uses_native_engine_and_frozen_window(self):
         registry = self.root / "loongforge/models/embodied/registry.py"
         registry.parent.mkdir(parents=True)
         registry.touch()
         with self.assertRaisesRegex(collector.CollectorError, "entry"):
             collector._training_command(self.contract, self.root, self.output, ["3"])
-        (self.root / "loongforge/train.py").touch()
+        self._make_a2d_split_snapshot(native_a2d=False)
+        self.assertFalse(collector._uses_native_a2d(self.contract, self.root))
         with self.assertRaisesRegex(collector.CollectorError, "requires a collector built"):
             collector._training_command(self.contract, self.root, self.output, ["3"])
 
@@ -150,6 +263,9 @@ class TargetCollectorMappingTest(unittest.TestCase):
         self.assertEqual(_flag_value(cmd, "--train-iters"), "3")
         self.assertEqual(_flag_value(cmd, "--training-phase"), "sft")
         self.assertNotIn("--trainer-type", cmd)
+        self.assertNotIn("--pretrained-checkpoint", cmd)
+        self.assertIn(f"data.data_path={self.contract['assets']['dataset']['path']}", cmd)
+        self.assertIn(f"model.pretrained={self.contract['assets']['checkpoint']['path']}", cmd)
         self.assertIn("data.enable_image_aug=false", cmd)
         name = "loongforge.models.embodied.giga_brain07.modeling_giga_brain07"
         module = ModuleType(name)
@@ -161,10 +277,14 @@ class TargetCollectorMappingTest(unittest.TestCase):
         module.GigaBrain07Policy = type("GigaBrain07Policy", (module_base,), {"__module__": name})
         adapter = type("GigaBrain07Registered", (module_base,), {"__module__": name})
         trainer = type("FinetuneTrainer", (), {})()
-        trainer.training_args = SimpleNamespace(num_workers=0, seed=6666, per_device_batch_size=1)
+        trainer.training_args = SimpleNamespace(num_workers=0, seed=6666, per_device_batch_size=1, set_seed_by_rank=False)
         trainer.model_cfg = type("GigaBrain07ModelConfig", (), {})()
         trainer.data_cfg = GigaBrain07DataConfig()
         trainer.ctx = None
+        trainer.dataloaders = {}
+        trainer._build_dataloaders = mock.Mock(return_value={"vla": SimpleNamespace(
+            dataset=type("LeRobotV3Dataset", (), {})(),
+        )})
         modules = {
             "torch": SimpleNamespace(nn=SimpleNamespace(Module=module_base)),
             "MODEL_REGISTRY": {"giga_brain07": adapter},
@@ -172,8 +292,6 @@ class TargetCollectorMappingTest(unittest.TestCase):
             "DistributedContext": mock.Mock(),
             "get_model_spec": mock.Mock(return_value=SimpleNamespace(engine="torch")),
             "build_model_trainer": mock.Mock(return_value=trainer),
-            "build_dataloader": mock.Mock(return_value=SimpleNamespace(
-                dataset=type("LeRobotV3Dataset", (), {})())),
         }
         argv = sys.argv
         with mock.patch.object(collector, "_bootstrap", return_value=modules), mock.patch.dict(
@@ -182,9 +300,94 @@ class TargetCollectorMappingTest(unittest.TestCase):
             collector._functional(self.contract, self.root, self.output)
         self.assertIs(sys.argv, argv)
         modules["build_model_trainer"].assert_called_once_with("torch")
+        trainer._build_dataloaders.assert_called_once_with()
+        self.assertIs(trainer.ctx, modules["DistributedContext"].return_value)
         result = json.loads((self.output / "functional.json").read_text())
         self.assertEqual(result["registry"], "GigaBrain07Registered")
         self.assertEqual(result["model"], "GigaBrain07Policy")
+
+    def test_candidate_split_functional_and_data_use_the_trainer_context_and_vla_loader(self):
+        self._make_a2d_split_snapshot()
+        registry = self.root / "loongforge/models/embodied/registry.py"
+        name = "loongforge.models.embodied.giga_brain07.modeling_giga_brain07"
+        module = ModuleType(name)
+        policy_path = registry.parent / "giga_brain07/modeling_giga_brain07.py"
+        policy_path.parent.mkdir()
+        policy_path.touch()
+        module.__file__ = str(policy_path)
+        base = type("Module", (), {})
+        module.GigaBrain07Policy = type("GigaBrain07Policy", (base,), {"__module__": name})
+        torch = _FakeTorch()
+        torch.nn = SimpleNamespace(Module=base)
+        trainer = type("FinetuneTrainer", (), {})()
+        trainer.ctx = None
+        trainer.dataloaders = {}
+        trainer.training_args = SimpleNamespace(num_workers=0, seed=6666, per_device_batch_size=1,
+                                                set_seed_by_rank=False)
+        trainer.model_cfg = type("GigaBrain07ModelConfig", (), {})()
+        trainer.data_cfg = GigaBrain07DataConfig()
+        ctx = SimpleNamespace(init=mock.Mock(), device="cpu")
+        batches = [
+            {"action": _FakeAction((1, 50, 32)), "debug_episode_index": [0], "debug_frame_index": [i]}
+            for i in range(3)
+        ]
+
+        class Loader:
+            dataset = type("LeRobotV3Dataset", (), {})()
+            sampler = type("GigaBrain07Sampler", (), {})()
+
+            def __iter__(self):
+                return iter(batches)
+
+        loader = Loader()
+
+        def build_loader():
+            self.assertIs(trainer.ctx, ctx)
+            ctx.init.assert_called_once_with()
+            return {"vla": loader}
+
+        trainer._build_dataloaders = mock.Mock(side_effect=build_loader)
+        modules = {
+            "torch": torch, "MODEL_REGISTRY": {"giga_brain07": module.GigaBrain07Policy},
+            "auto_import": mock.Mock(), "set_seed": mock.Mock(),
+            "DistributedContext": mock.Mock(return_value=ctx),
+            "get_model_spec": mock.Mock(return_value=SimpleNamespace(engine="torch")),
+            "build_model_trainer": mock.Mock(return_value=trainer),
+        }
+
+        def build_trainer(engine):
+            self.assertEqual(engine, "torch")
+            self.assertEqual(_flag_value(sys.argv, "--pretrained-checkpoint"),
+                             self.contract["assets"]["checkpoint"]["path"])
+            self.assertEqual(_flag_value(sys.argv, "--dataset-path"), self.contract["assets"]["dataset"]["path"])
+            return trainer
+
+        modules["build_model_trainer"].side_effect = build_trainer
+        with (
+            ExitStack() as restore_cwd,
+            mock.patch.object(collector.subprocess, "run") as preview,
+            mock.patch.object(collector.subprocess, "Popen") as launch,
+            mock.patch.object(collector, "_bootstrap", return_value=modules),
+            mock.patch.dict(sys.modules, {name: module}),
+        ):
+            restore_cwd.callback(os.chdir, Path.cwd())
+            os.chdir(self.root)
+            context = collector._functional(self.contract, Path("."), self.output)
+            self.assertIs(context.loader, loader)
+            self.assertEqual(context.device, "cpu")
+            collector._data(self.contract, self.root, self.output)
+            batches[0]["debug_frame_index"] = [99]
+            with self.assertRaisesRegex(collector.CollectorError, "samples do not match"):
+                collector._data(self.contract, self.root, self.output / "drift")
+
+        preview.assert_not_called()
+        launch.assert_not_called()
+        self.assertTrue((self.output / "functional.json").is_file())
+        self.assertEqual(json.loads((self.output / "samples.json").read_text()),
+                         self.contract["training"]["sample_ids_by_rank"])
+        self.assertFalse((self.output / "drift" / "samples.json").exists())
+        trainer._build_dataloaders.assert_called_once_with()
+        modules["set_seed"].assert_called_once_with(6666, False)
 
     def test_split_functional_accepts_actual_adapter_and_bound_lazy_native_policy(self):
         name = "loongforge.models.embodied.giga_brain07.modeling_giga_brain07"
