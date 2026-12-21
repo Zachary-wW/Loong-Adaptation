@@ -46,7 +46,10 @@ FILES = {"registration", "shared", "log"}
 
 def validate_plan(task):
     plan = task["placement"]
-    fields(plan, "placement", ("model_key", "paths"), ("reference_packages",))
+    fields(plan, "placement", ("model_key", "paths"), ("reference_packages", "registration_value"))
+    if "registration_value" in plan:
+        require(text(plan["registration_value"], "placement.registration_value").isidentifier(),
+                "placement.registration_value must be an identifier")
     require(re.fullmatch(r"[a-zA-Z_]\w*", text(plan["model_key"], "placement.model_key")),
             "placement.model_key must be a Python identifier")
     peers = plan.get("reference_packages", [])
@@ -75,7 +78,7 @@ def _python(path):
         raise TaskError(f"cannot inspect candidate Python {path}: {exc}") from exc
 
 
-def _registry(tree, key):
+def _registry(tree, key, registration_value=None):
     """Compare the existing AST after removing narrowly defined additions for this key."""
     def matches(node):
         return (isinstance(node, ast.Constant) and node.value == key or
@@ -109,7 +112,7 @@ def _registry(tree, key):
         def visit_Assign(self, node):
             if (len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
                     and node.targets[0].id == key.upper() and isinstance(node.value, ast.Constant)
-                    and node.value.value == key):
+                    and node.value.value == (registration_value or key)):
                 return None
             return self.generic_visit(node)
 
@@ -200,7 +203,8 @@ def baseline(root, plan):
         else:
             require(kind == "file", f"missing existing {role} file: {name}")
             if role == "registration":
-                registrations[name] = _registry(_python(root / name), plan["model_key"])
+                registrations[name] = _registry(_python(root / name), plan["model_key"],
+                                                plan.get("registration_value"))
             if role == "shared":
                 shared[name] = _shared_findings(_python(root / name), plan["model_key"])
     return {"protected": _protected(entries, plan["paths"]), "registrations": registrations, "shared": shared}
@@ -220,7 +224,8 @@ def verify(root, contract, entries=None):
             if role == "log" and name not in entries:
                 continue
             require(entries.get(name, {}).get("kind") == "file", f"missing or replaced {role} file: {name}")
-            if role == "registration" and _registry(_python(root / name), key) != guard["registrations"][name]:
+            if role == "registration" and _registry(
+                    _python(root / name), key, plan.get("registration_value")) != guard["registrations"][name]:
                 findings.append(PlacementViolation("registration_scope", name, f"non-registration change in {name}"))
             if role == "shared" and _shared_findings(_python(root / name), key) != guard["shared"][name]:
                 findings.append(PlacementViolation("shared_logic", name,

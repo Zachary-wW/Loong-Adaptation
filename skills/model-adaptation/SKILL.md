@@ -137,6 +137,13 @@ abstractions, or you will fight the framework instead of the math:
   For registration diagnostics, exercise the candidate's actual framework
   builders and Trainer construction. Ask the trusted runtime to run Functional
   and Data checks on the snapshot. A successful local build is not a receipt.
+- **Check the delivered launch path**: derive its argument array and declared
+  environment from the same code the example uses to start training. Bind
+  the resolved model, data assets and training options to the snapshot used
+  for verification. Keep the scheduler horizon separate from the observed
+  update count. If an execution wrapper adds an input cast, seed or other
+  training option, put that setting in the checked launch configuration
+  before asking for the next run.
 - **Probe the framework's contracts**: what does `_wrap_model_for_training`
   guarantee? Who owns `zero_grad` / clipping / `step()`? What signature must
   `forward` have, and which kwargs get silently dropped if unaccepted? Silently
