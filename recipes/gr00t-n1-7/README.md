@@ -8,19 +8,19 @@
 
 ## 复查当前 LoongForge 候选
 
-从本仓库根目录执行，将 `CANDIDATE` 指向已复核的 LoongForge 工作树。示例的 `--print-argv` 输出实际启动会用的参数数组和白名单环境变量，启动计划可在 CPU 上检查。脚本核对冻结比较使用的训练字段及唯一的 checkpoint、dataset 绑定。资产身份沿用 Task 预检。
+从本仓库根目录执行，将 `CANDIDATE` 指向已复核的 LoongForge 工作树。示例的 `--print-argv` 输出实际启动会用的参数数组和白名单环境变量，启动计划可在 CPU 上检查。检查器核对冻结参数及唯一的 checkpoint、dataset 和输出目录绑定。加上 `--effective` 会核对冻结 YAML 内容，并用计划指定的 LoongForge Python 在无 GPU 环境调用实际 Torch 解析器。检查器比较合并后的训练、模型和数据配置及显式资产路径。只在已审阅的源码树和 Python 环境使用 `--effective`。资产身份沿用 Task 预检。
 
 ```sh
 example="$CANDIDATE/examples/gr00t_n1_7/run_gr00t_n1_7_finetune.sh"
 bash "$example" --print-argv --strict-deterministic --stop-step 30 |
-  python3 -B recipes/gr00t-n1-7/check_candidate_plan.py
+  python3 -B recipes/gr00t-n1-7/check_candidate_plan.py --effective
 bash "$example" --print-argv |
-  python3 -B recipes/gr00t-n1-7/check_candidate_plan.py --default
+  python3 -B recipes/gr00t-n1-7/check_candidate_plan.py --default --effective
 ```
 
 strict 示例设置 `CUBLAS_WORKSPACE_CONFIG=:4096:8`，Policy 构造时启用 PyTorch 严格确定性。LoongForge Trainer 用 `--train-iters 30` 结束开发窗口，cosine 调度仍跨度 10,000 步、预热 500 步。普通启动沿用 10,000 次更新和原性能设置。示例继承操作者设置的 `CUDA_VISIBLE_DEVICES`，也保留用于无 GPU 检查的空值。
 
-操作者可在启动命令末尾为 `data.relative_stats_path`、`data.modality_config_path`、`data.native_gr00t_root`、`data.cosmos_processor_path` 和 `model.model_name` 各传入一个 `key=/absolute/path`。检查器在本地核对显式路径及其类型，并拒绝其他模型或数据覆盖。`model.strict_determinism=true` 由 strict 启动命令添加。
+操作者可在启动命令末尾为 `data.relative_stats_path`、`data.modality_config_path`、`data.native_gr00t_root`、`data.cosmos_processor_path` 和 `model.model_name` 各传入一个 `key=/absolute/path`。检查器在本地核对显式路径及其类型。使用 `--strict-deterministic` 或 `--stop-step` 时，启动器只接受上述资产覆盖，并要求 4 个 worker。原生源码根使用显式 `data.native_gr00t_root` 或默认的 `/inputs/Isaac-GR00T`。`model.strict_determinism=true` 由 strict 启动命令添加。
 
 实际复测前绑定已批准的 checkpoint、数据、Cosmos 处理器、原生根、模态和派生统计，使用从 step 0 开始的全新输出目录。候选从选中的 checkpoint 读取 `processor_config.json`、`statistics.json` 和 `embodiment_id.json`，数据的绝对统计来自 `meta/stats.json`，派生相对统计由 `data.relative_stats_path` 绑定。样本 ID 使用 LeRobot 元数据的 episode ID 和零基窗口起点，按既有[样本计划](PLAN.md)核对顺序。切换 Isaac-GR00T 源树时新开训练进程。
 
@@ -45,7 +45,7 @@ strict 示例设置 `CUBLAS_WORKSPACE_CONFIG=:4096:8`，Policy 构造时启用 P
 | `ckpt`、`datasets`、`tokenizer` | 各用已批准的本地只读目录。只给一个数据集，inspection 会生成 `checkpoint`、`dataset`、`tokenizer` 三个资产名。这里的 `tokenizer` 指可离线读取的 `nvidia/Cosmos-Reason2-2B` 处理器目录。 |
 | `training_config` 或 `config` | 指向 `prepare_config.py` 的整个输出目录。inspection 将此路径带入分析模板的 `assets.config`。 |
 | `base_env`、`target_env` | 各自的实际 Python 可执行文件。分析阶段还须补齐版本和环境 manifest。 |
-| `transplant_path`、`landing_dir`、`write_paths` | 目标工作区和 owner 授权的落点及写入范围。落点须落在授权写路径内。若任务使用 `placement`，也由 owner 在检查时提供。 |
+| `transplant_path`、`landing_dir`、`write_paths` | 目标工作区和 owner 授权的落点及写入范围。落点须落在授权写路径内。若任务使用 `placement`，在检查时由 owner 提供。M02 使用 `model_key: gr00t_n1_7` 和 `registration_value: Gr00tN1d7`，保留 LoongForge 的既有 family 字面值。 |
 
 [启动说明](LAUNCH.md)的三目录拆分示例与这里的两目录合包任选一种。入口、cwd、`PYTHONPATH` 和 `base_paths` 列表须按所选布局一致填写。
 

@@ -1,9 +1,11 @@
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 
 CHECKER = Path(__file__).resolve().parents[1] / "check_candidate_plan.py"
@@ -213,3 +215,36 @@ class CandidatePlanTests(unittest.TestCase):
                 argv.pop()
                 self.assertEqual(checked.returncode, 2, checked.stderr)
                 self.assertIn(key, checked.stderr)
+
+
+    def test_rejects_hidden_native_root(self):
+        self.plan["env"]["GROOT_NATIVE_ROOT"] = "/unreviewed"
+        checked = self.check()
+        self.assertEqual(checked.returncode, 2)
+        self.assertIn("data.native_gr00t_root", checked.stderr)
+
+    def test_effective_check_rejects_modified_yaml_before_launching_parser(self):
+        self.config.write_text("model: {state_dropout_prob: 0}\n")
+        checked = self.check("--effective")
+        self.assertEqual(checked.returncode, 2)
+        self.assertIn("YAML differs", checked.stderr)
+
+    def test_effective_check_binds_configured_assets_and_frozen_settings(self):
+        module = runpy.run_path(str(CHECKER))
+        check_effective = module["check_effective_config"]
+        _, bindings = module["check_plan"](self.plan, default=False)
+        settings = {name: section.copy() for name, section in bindings.items()}
+        frozen = {"training": {"lr_warmup_iters": 500}, "model": {"use_flash_attention": True},
+                  "data": {"shuffle": True}}
+        for name, fields in frozen.items():
+            settings[name].update(fields)
+        digest = module["config_digest"](frozen)
+        with patch.dict(check_effective.__globals__, EFFECTIVE_SHA256=digest):
+            self.assertEqual(check_effective(settings, bindings), digest)
+            settings["training"]["lr_warmup_iters"] = 0
+            with self.assertRaisesRegex(ValueError, "effective GR00T replay settings changed"):
+                check_effective(settings, bindings)
+            settings["training"]["lr_warmup_iters"] = 500
+            settings["data"]["native_gr00t_root"] = "/unreviewed"
+            with self.assertRaisesRegex(ValueError, "effective data.native_gr00t_root"):
+                check_effective(settings, bindings)
