@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -8,9 +9,9 @@ from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
-from tests.cli_fixture import write_stub_gpu_guard
 
 from task import runner
+from tests.cli_fixture import write_stub_gpu_guard
 from task.preflight import fingerprint
 from task.schema import canonical
 
