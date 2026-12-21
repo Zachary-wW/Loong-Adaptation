@@ -146,11 +146,11 @@ python3 -m task prepare \
 4. **修复**。只有当前候选的 Functional 或 Data 可修复 FAIL 回到适配，Numerics FAIL 回到精度。旧候选 PASS 不继承。
 5. **交付**。Judge 对同一候选发布当前回执，`accept` 复核全部检查。`delivery` 读取冻结任务、受保护 TARGET、Judge run 和候选补丁，生成可移植报告。
 
-CPU 夹具回执始终带 `evidence_kind: local_fixture` 和 `formal_acceptance: false`。只有受保护 `official_target` 证据上的 Final Contract 可以签发正式验收。
+本地 CPU 回归使用[测试侧模拟执行](local-cpu-testing.md)。只有受保护 `official_target` 证据上的 Final Contract 可以签发正式验收。
 
 ## Workflow 与 Judge 命令
 
-零 GPU 夹具使用 `local_fixture`。正式训练需要 `official_base` 冻结、独立身份和 [TARGET bridge 配置](../goal/workflow/README.md#formal-target-workflow)。分用户部署使用 `transport: stdio`，Judge 和 launch 分别保管私有证据。启动、查询和恢复时使用同一个绝对路径 `RUN_ROOT` 和同一个 run ID。
+正式训练需要 `official_base` 冻结、独立身份和 [TARGET bridge 配置](../goal/workflow/README.md#formal-target-workflow)。分用户部署使用 `transport: stdio`，Judge 和 launch 分别保管私有证据。启动、查询和恢复时使用同一个绝对路径 `RUN_ROOT` 和同一个 run ID。
 
 分阶段 Workflow 自动启动本次运行的 Clawo 进程，无需 `clawo serve`。使用 Node.js 22 和固定的 Clawo 8.6.0。在 `WORKFLOW_CONFIG` 中设置 `clawo_package` 的绝对路径，也可以通过 `WORKFLOW_CLAWO_PACKAGE` 提供。新配置需移除 `clawo_url` 和 `token_file`。历史运行仍使用启动时的源码和环境。
 

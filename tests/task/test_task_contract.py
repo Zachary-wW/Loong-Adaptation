@@ -1,4 +1,4 @@
-"""Local CPU fixtures exercise the real CLI; none is official BASE evidence."""
+"""Exercise the production Task CLI with a synthetic BASE and GPU inventory."""
 
 import copy
 import hashlib
@@ -27,21 +27,21 @@ class TaskContractTests(CliFixture):
         self.task["scope"] = "training"
         self.save()
         result = self.cli()
-        self.assertEqual(json.loads(result.stdout)["evidence_kind"], "local_fixture")
+        self.assertEqual(json.loads(result.stdout)["evidence_kind"], "official_base")
         self.assertFalse(json.loads(result.stdout)["formal_acceptance"])
         frozen = json.loads((self.output / "task.yaml").read_text())
         self.assertEqual(frozen["scope"], "train")
         self.assertEqual(frozen["required_checks"], ["functional", "data", "numerics", "integrity", "final_contract"])
         self.assertEqual(frozen["target_launch"]["status"], "pending_candidate")
         self.assertEqual(frozen["comparison"]["target_repetitions"], 1)
-        self.assertIn("local_fixture", (self.output / "GOAL.md").read_text())
+        self.assertIn("official_base", (self.output / "GOAL.md").read_text())
         staged = json.loads((self.output / "staged-inputs.json").read_text())
         self.assertEqual(staged["workflow"]["owner"], "workflow")
         self.assertEqual(staged["judge"]["owner"], "judge")
         self.assertFalse((self.output / "workflow.json").exists())
         summary = json.loads((self.output / "baseline" / "summary.json").read_text())
         self.assertEqual(summary["base_invocations"], 2)
-        self.assertEqual(summary["allocated_gpu_hours"], 0)
+        self.assertGreater(summary["allocated_gpu_hours"], 0)
         self.assertFalse(summary["determinism_confirmed"])
         self.assertEqual(len(summary["runs"]), 2)
         self.cli("verify")
@@ -50,9 +50,17 @@ class TaskContractTests(CliFixture):
         self.cli("preflight")
         self.assertFalse(self.output.parent.exists())
 
-    def test_fixture_requires_explicit_opt_in(self):
-        result = self.cli("preflight", fixture=False, expected=2)
-        self.assertIn("not real BASE evidence", result.stderr)
+    def test_production_cli_rejects_fixture_contract_and_legacy_flag(self):
+        self.task["evidence_kind"] = "local_fixture"
+        self.save()
+        for command in ("preflight", "prepare"):
+            with self.subTest(command=command):
+                self.assert_blocked("BASE evidence_kind must be official_base", command)
+        result = subprocess.run([*self.command("prepare"), "--allow-fixture"],
+                                env=self.cli_env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("unrecognized arguments: --allow-fixture", result.stderr)
+        self.assertFalse(self.output.parent.exists())
 
     def test_contract_serialization_is_canonical_and_alias_stable(self):
         first = load(self.task_path)
@@ -171,7 +179,7 @@ class TaskContractTests(CliFixture):
                  (["base_launch", "artifacts"], ["."], "path escape"),
                  (["base_launch", "artifacts"], ["nested/../raw.txt"], "path escape"),
                  (["budget", "max_base_runs"], 1, "must be an integer >= 2"),
-                 (["budget", "min_free_memory_mib"], -1, "must be an integer >= 0"),
+                 (["budget", "min_free_memory_mib"], -1, "must be an integer >= 1"),
                  (["budget", "max_wall_seconds"], 1, "BASE timeouts exceed"),
                  (["training", "step_unit"], "microstep", "global_optimizer_step"),
                  (["training", "sample_ids_by_rank"], {"0": ["one"]}, "ordered sample IDs")]
@@ -270,8 +278,8 @@ class TaskContractTests(CliFixture):
                 raise AssertionError(f"artifact normalization consulted host filesystem: {path}")
             return resolve(path, *args, **kwargs)
 
-        with patch.object(Path, "resolve", resolve_without_host_baseline):
-            contract = preflight(load(self.task_path), self.task_path, self.output, allow_fixture=True)
+        with patch.object(Path, "resolve", resolve_without_host_baseline), patch.dict(os.environ, self.cli_env):
+            contract = preflight(load(self.task_path), self.task_path, self.output)
         self.assertEqual(contract["base_launch"]["artifacts"], ["raw.txt", "logs/nested.txt"])
         self.assertFalse(self.output.parent.exists())
 
@@ -313,7 +321,7 @@ class TaskContractTests(CliFixture):
     def test_competing_freeze_has_only_one_owner(self):
         self.mode("slow")
         process = subprocess.Popen(self.command(), cwd=self.root, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True)
+                                   stderr=subprocess.PIPE, text=True, env=self.cli_env)
         self.addCleanup(lambda: process.poll() is None and process.kill())
         deadline = time.monotonic() + 5
         lock = self.output.parent / ".frozen.lock"
@@ -432,9 +440,8 @@ class TaskContractTests(CliFixture):
         self.task["budget"].update(gpus=1, max_gpu_hours=1, min_free_memory_mib=7680)
         self.task["base_launch"]["env"]["CUDA_VISIBLE_DEVICES"] = "0"
         self.save()
-        with patch.dict(os.environ, env):
-            self.cli()
-            self.cli("verify")
+        self.cli(env=env)
+        self.cli("verify", env=env)
         for index in (1, 2):
             path = self.output / "baseline" / f"run-{index:03d}" / "gpu-guard.json"
             snapshot = json.loads(path.read_text())
@@ -526,7 +533,7 @@ class TaskContractTests(CliFixture):
         self.task["base_launch"]["env"]["CUDA_VISIBLE_DEVICES"] = "00"
         self.save()
         with patch.dict(os.environ, env, clear=False):
-            contract = preflight(load(self.task_path), self.task_path, self.output, allow_fixture=True)
+            contract = preflight(load(self.task_path), self.task_path, self.output)
         self.assertEqual(contract["base_launch"]["env"]["CUDA_VISIBLE_DEVICES"], "0")
         self.assertEqual(contract["gpu_inventory"]["visible_devices"], ["0"])
         self.assertEqual(contract["gpu_inventory"]["selected_uuids"], ["GPU-fixture-zero"])
@@ -538,7 +545,7 @@ class TaskContractTests(CliFixture):
         self.task["base_launch"]["gpu_uuids"] = ["GPU-planned"]
         self.save()
         with patch.dict(os.environ, env), self.assertRaisesRegex(TaskError, "UUIDs changed"):
-            preflight(load(self.task_path), self.task_path, self.output, allow_fixture=True)
+            preflight(load(self.task_path), self.task_path, self.output)
 
     def test_review_gpu_guard_persists_nonzero_inventory_command(self):
         attempt = self.root / "attempt"

@@ -1,4 +1,4 @@
-"""Reconcile scheduler jobs and connect Judge receipts to Clawo evidence."""
+"""Reconcile TARGET jobs and connect Judge receipts to Clawo evidence."""
 
 import os
 import subprocess
@@ -11,19 +11,14 @@ from judge.bindings import snapshot_digest, subdir
 from judge.model import Attempt, Status, VERDICTS
 from judge.receipts import Slot, active
 from task import TaskError, freeze
-from task.runner import decode_json
-from task.schema import canonical, digest, fields, integer
+from task.schema import canonical, digest
 
 from goal.workflow.candidate import DraftViolation, capture, inventory, snapshot_manifest
 from goal.workflow.guidance import HINTS, event, placement_event
-from goal.workflow.io import Blocked, Clawo, RemoteError, ident, read, require, safe, save, sha
+from goal.workflow.io import Blocked, Clawo, RemoteError, ident, read, require, save, sha
 from goal.workflow.runtime import receipt, record, runtime, set_attempt
 from goal.workflow.spec import FINAL, gate_checks
 from goal.workflow.target_jobs import TargetJobs
-
-NONTERMINAL_JOB = {"queued", "running"}
-TERMINAL_JOB = {"succeeded", "failed", "cancelled"}
-
 
 class Attempts:
     def __init__(self, binding):
@@ -32,7 +27,6 @@ class Attempts:
         self.path = self.directory / "attempts.json"
         self.state = read(self.path, missing={"jobs": {}, "calls": {}, "links": {}, "actions": {}, "invalid": []})
         self.clawo = Clawo(binding)
-        self.targets = TargetJobs(self) if binding.get("evidence_kind") == "official_target" else None
 
     def persist(self):
         save(self.path, self.state)
@@ -50,74 +44,23 @@ class Attempts:
         return subprocess.run(argv, cwd=cwd, env=env, timeout=limit, stdin=stdin, stdout=stdout, stderr=subprocess.PIPE,
                               text=True, errors="replace")
 
-    def _scheduler(self, op, job):
-        reply = self._command([*self.b["scheduler_argv"], op, "--key", job["key"]], scheduler=True)
-        require(reply.returncode == 0, f"scheduler {op} outcome is unknown")
-        result = decode_json(reply.stdout)
-        require(isinstance(result, dict) and result.get("key") == job["key"], "scheduler key mismatch")
-        return result
-
-    @staticmethod
-    def _job_key(identity, check, attempt):
-        parts = [identity.run_id, identity.candidate_id, identity.candidate_digest, check, attempt.attempt_id, "target"]
-        return sha(canonical(parts))
-
     def ensure_target(self):
-        if self.targets is not None:
-            try:
-                self.targets.ensure()
-            except (Blocked, TaskError, OSError, ValueError, KeyError, TypeError,
-                    subprocess.TimeoutExpired) as exc:
-                self.state["target_error"] = str(exc)
-                self.persist()
-                raise
-            if "target_error" in self.state:
-                self.state.pop("target_error")
-                self.persist()
-
-    def _job(self, key):
-        jobs = self.state["jobs"]
-        if key not in jobs:
-            jobs[key] = {"key": key, "side": "target"}
+        try:
+            TargetJobs(self).ensure()
+        except (Blocked, TaskError, OSError, ValueError, KeyError, TypeError,
+                subprocess.TimeoutExpired) as exc:
+            self.state["target_error"] = str(exc)
             self.persist()
-        job = jobs[key]
-        require(job.get("key") == key and job.get("side") == "target", "scheduler ledger key or side changed")
-        may_submit = "job_id" not in job
-        while True:
-            record = self._scheduler("query", job)
-            if record.get("result") == "absent":
-                require(may_submit, "scheduler lost a known or previously submitted job")
-                may_submit = False
-                # The durable key precedes the side effect, even if submit never answers.
-                try:
-                    record = self._scheduler("submit", job)
-                except (OSError, ValueError, Blocked, subprocess.TimeoutExpired):
-                    record = self._scheduler("query", job)
-            require(record.get("result") == "found", "scheduler outcome is ambiguous")
-            job_id = ident(record.get("job_id"))
-            require(job.get("job_id", job_id) == job_id, "conflicting scheduler job IDs")
-            status = record.get("status")
-            require(status in NONTERMINAL_JOB | TERMINAL_JOB, "unknown scheduler state")
-            job.update(job_id=job_id, status=status, cleaned=record.get("cleaned") is True)
+            raise
+        if "target_error" in self.state:
+            self.state.pop("target_error")
             self.persist()
-            if status in TERMINAL_JOB:
-                require(status == "succeeded" and job["cleaned"], "scheduler job did not succeed and clean up")
-                return
-            may_submit = False
-            time.sleep(min(0.15, self._remaining()))
 
     def _receipt(self, run, check, *, checks=None, required=False):
         result = receipt(run, check, checks=checks, required=required)
         if result is not None:
             path = result.path.relative_to(run.directory).as_posix()
             require(path not in self.state["invalid"], "Judge exit/receipt disagreement")
-            if check in self.b["scheduled_checks"]:
-                key = self._job_key(run.identity, check, run.attempts[check])
-                job = self.state["jobs"].get(key, {})
-                require(job.get("key") == key and job.get("side") == "target"
-                        and job.get("status") == "succeeded" and job.get("cleaned") is True,
-                        f"Judge receipt has no successful, cleaned scheduler job: {check}")
-                ident(job.get("job_id"))
         return result
 
     def check_expiry(self, run, checks):
@@ -139,12 +82,9 @@ class Attempts:
                 and row["visits"] > 0 and row["attempts"] > 0, "Clawo attempt identity is missing")
         return f"{node}-v{row['visits']:02d}-{row['attempts']:02d}"
 
-    def _reference(self, run, check, result):
-        reference = {"path": result.path.relative_to(run.directory).as_posix(), "body_sha256": result.body_sha256}
-        if check in self.b["scheduled_checks"]:
-            key = self._job_key(run.identity, check, run.attempts[check])
-            reference.update(job_key=key, job_id=self.state["jobs"][key]["job_id"])
-        return reference
+    def _reference(self, run, result):
+        return {"path": result.path.relative_to(run.directory).as_posix(),
+                "body_sha256": result.body_sha256}
 
     def _capture_draft(self, run, node):
         captured = self.state.setdefault("gate_candidates", {})
@@ -173,12 +113,6 @@ class Attempts:
                 save(self.directory / "run.json", current)
                 self.b.pop("run_binding_digest", None)
         if "run_binding_digest" not in self.b:
-            # A placement verifier exits before the Judge verifier starts.
-            # Local runs need the new binding at that boundary. TARGET binds
-            # later, after the scheduler has produced evidence.
-            if self.targets is None:
-                with runtime(self.directory, self.b) as (current, _):
-                    self.b["run_binding_digest"] = current.identity.run_binding_digest
             save(self.directory / "binding.json", self.b)
         return candidate["snapshot_digest"]
 
@@ -262,7 +196,7 @@ class Attempts:
             return self._receipt(current, check, required=required)
 
         def record_result(current, result):
-            call = self._reference(current, check, result)
+            call = self._reference(current, result)
             require(calls.get(check, call) == call, "conflicting receipt for the same Clawo evidence")
             require(all(other == call
                         for bound in self.state["calls"].values() if (other := bound.get(check))
@@ -307,11 +241,6 @@ class Attempts:
                 set_attempt(current, run_record, check, attempt)
         # Workflow lock remains held. The scheduler and Judge never inherit the Runtime lock.
         identity = current.identity
-        if check in self.b["scheduled_checks"]:
-            self._job(self._job_key(identity, check, attempt))
-            with runtime(self.directory, self.b) as (current, _):
-                self._same_attempt(identity, attempt, current, check)
-
         argv = [self.b["python"], "-s", "-B", "-m", "judge", operation, "--task-id", self.b["task_id"],
                 "--candidate-id", identity.candidate_id]
         if operation == "verify":
@@ -323,7 +252,7 @@ class Attempts:
             self._same_attempt(identity, attempt, current, check)
             result = read_result(current, required=True)
             if child.returncode != VERDICTS[result.status]:
-                self.state["invalid"].append(self._reference(current, check, result)["path"])
+                self.state["invalid"].append(self._reference(current, result)["path"])
                 self.persist()
                 require(False, "Judge exit/receipt disagreement")
             return record_result(current, result)
@@ -387,7 +316,7 @@ class Attempts:
             if check not in selected:
                 continue
             observed = receipts[check] if receipts is not None else self._receipt(current, check, required=True)
-            call = self._reference(current, check, observed)
+            call = self._reference(current, observed)
             require(calls.get(check) == call and result["passed"] is (observed.status is Status.PASS),
                     f"Judge and Clawo evidence differ for {check}")
             matched[check] = observed
@@ -497,10 +426,6 @@ class Attempts:
             if not attempt:
                 continue
             row = {"attempt_id": attempt.attempt_id, "valid_until": attempt.valid_until}
-            if check in self.b["scheduled_checks"]:
-                job = self.state["jobs"].get(self._job_key(current.identity, check, attempt))
-                if job:
-                    row["job"] = job
             try:
                 if check != FINAL:
                     observed = self._receipt(current, check)
@@ -508,7 +433,7 @@ class Attempts:
                     observed = self.final_receipt(current, receipts) if receipts.keys() == set(self.b["checks"]) else None
                 if observed is not None:
                     receipts[check] = observed
-                    call = self._reference(current, check, observed)
+                    call = self._reference(current, observed)
                     row.update(status=observed.status.value, reason=observed.reason, receipt=call,
                                evidence_ids=[key for key, calls in self.state["links"].items() if calls.get(check) == call])
             except (Blocked, TaskError, OSError, ValueError, KeyError, TypeError) as exc:

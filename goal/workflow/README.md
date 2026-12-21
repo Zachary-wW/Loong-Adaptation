@@ -26,134 +26,25 @@ before sending a repair or allowing Judge checks. The rejected draft gets no
 TARGET job or Judge receipt. With a policy, the RSI event contains a diagnostic
 ID and signal without source paths. Keep the Clawo bundles for offline review.
 
-## Run both training Skills on CPU
+## Start and recover a run
 
-Use Clawo 8.6.0, Node.js 22, a configured Codex engine, and the Python dependencies in this repository. Use a disposable checkout and a fresh run directory. This path loads `model-adaptation`, runs the adaptation Gate, loads `precision-alignment`, and checks the current candidate before Final Contract. It accepts only `local_fixture` with zero GPUs.
-
-1. From the repository root, prepare the CPU inputs. The prepare command also generates files for the single-Goal smoke test; this procedure does not use them to run checks.
-
-   ```sh
-   run=$(mktemp -d)
-   python3 -B -m tests.native_goal prepare "$run/input"
-   git init -q "$run/input/candidate"
-   mkdir -m 700 "$run/judge"
-   ```
-
-2. Select an operator-installed Clawo 8.6.0 package outside the candidate tree. Keep this installation and its dependencies immutable.
-
-   ```sh
-   export WORKFLOW_CLAWO_PACKAGE=/path/to/node_modules/@enderfga/claw-orchestrator
-   ```
-
-3. Generate a trusted config. If you have an operator-installed bubblewrap on Linux, set `BWRAP` to its canonical absolute path. The isolated CPU path needs Python under `/usr/bin`.
-
-   ```sh
-   python3 -B - "$run" <<'PY'
-   import hashlib, json, os, sys
-   from pathlib import Path
-
-   run = Path(sys.argv[1])
-   source = json.loads((run / "input/judge-binding.json").read_text())["record"]
-   config = {
-       "clawo_package": os.environ["WORKFLOW_CLAWO_PACKAGE"],
-       "collector": {"path": str(run / "input/judge/runs/native-goal/collector.py"), "timeout_seconds": 10},
-       "expected": source["expected"],
-   }
-   if value := os.environ.get("BWRAP"):
-       bwrap = Path(value).resolve(strict=True)
-       config["cpu_sandbox"] = {"path": str(bwrap), "sha256": hashlib.sha256(bwrap.read_bytes()).hexdigest()}
-   (run / "workflow.json").write_text(json.dumps(config))
-   PY
-   python3 -B -m goal.workflow start --root "$run/judge" --run-id train-cpu \
-     --frozen "$run/input/frozen" --config "$run/workflow.json"
-   ```
-
-4. Use the Workflow CLI for lifecycle commands. Check `status` to confirm that Clawo's verdict still matches the editable candidate and the active Judge receipts. A terminal success requires `accepted: true`; it still reports `formal_acceptance: false`.
-
-   ```sh
-   python3 -B -m goal.workflow status --root "$run/judge" --run-id train-cpu
-   ```
-
-   For a detached run, use `python3 -m goal.workflow resume --root "$run/judge" --run-id train-cpu`. To stop instead, use `python3 -m goal.workflow cancel --root "$run/judge" --run-id train-cpu`. Keep the same source, binaries, run store, and protected files while a run is active.
-
-The Runtime snapshots the candidate after each completed Goal. It rejects changes outside the frozen `write_paths` and clears active attempts when the candidate changes. The next Goal reads `handoff.json` from the protected run directory. That file is a summary of protected records, not another state store. A passing routing predicate supersedes the preceding red verdict in Clawo 8.6.0. The Runtime uses Clawo's native steer queue to reopen the selected Goal on its existing thread.
-
-`cpu_sandbox` constrains the TARGET collector, not the Codex process or production GPU jobs. It isolates mounts, processes, and networking and exposes no GPU devices. It does not attest metric provenance or elevate a fixture result. Use this entry only with trusted local fixtures. Without `cpu_sandbox`, the TARGET collector also runs under the local user with no independent OS isolation.
-
-## Run the native CPU Goal
-
-This example follows [ResearchBoost-Agent's native Goal pattern](https://github.com/DAGroup-PKU/ResearchBoost-Agent/blob/f55512babed53dbe80f81c76eebcbf94b439b44a/goal/clawo/run.sh). Loong-Adaptation prepares a frozen task, an objective, and a Judge command contract. `clawo goal` owns agent execution, verification, and repair. Clawo also owns the run record and lifecycle commands. This path does not use Loong-Adaptation's staged Workflow CLI or a scheduler.
-
-Use Clawo 8.6.0, Node.js 22, the Python requirements for this repository, and a configured Agent engine. A real Codex Goal reads `BRIEF.md` and edits the fixture candidate before Clawo invokes the Judge. The example does not exercise the domain Skills. It runs only trusted, zero-GPU fixtures under the local user. The workspace sandbox is not a production trust boundary.
-
-From the repository root, prepare a new run and initialize its disposable checkout. The Judge binding expires ten minutes after preparation. That deadline does not stop the Agent; Clawo applies its own Goal timeout.
+Prepare an `official_base` freeze and the [TARGET bridge configuration](#formal-target-workflow). Run the trusted CLI outside the candidate workspace.
 
 ```sh
-run=$(mktemp -d)/native-goal
-python3 -B -m tests.native_goal prepare "$run"
-git init -q "$run/candidate"
+python3 -m goal.workflow start --root "$judge_root" --run-id "$run_id" --frozen "$freeze" --config "$config"
+python3 -m goal.workflow status --root "$judge_root" --run-id "$run_id"
+python3 -m goal.workflow resume --root "$judge_root" --run-id "$run_id"
 ```
 
-Start the server in a separate terminal, or reuse an operator-managed Clawo 8.6.0 server. For a nondefault port, set `CLAWO_API_URL` in the client shell and configure server authentication before launching the Goal.
+Use the same Python, source and run directory while a run is active. Keep the repository, freeze and Judge root outside the editable candidate. The configuration can bind the absolute `clawo_package` and `node` paths. The default engine is `codex`. The runtime verifies the pinned Clawo 8.6.0 package and requires Node 22.
 
-```sh
-clawo serve --host 127.0.0.1
-```
-
-```sh
-clawo goal --engine codex --sandbox workspace-write --cwd "$run/candidate" \
-  --objective-file "$run/objective.txt" --contract "$run/contract.json" \
-  --goal-timeout 3 --max-repairs 1 --json
-```
-
-Keep the returned `runId`. If startup returns no ID after a possible submission, inspect `clawo workflow list` before starting again.
-
-```sh
-clawo workflow show "$id" --json
-clawo workflow resume "$id"   # For a detached run only.
-clawo workflow cancel "$id"   # To stop a run instead of resuming it.
-```
-
-Success requires `state: completed`, `outcome: verified`, a passing `runContractVerdict`, and a matching `final_contract` receipt in `$run/judge/runs/native-goal/receipts/`. The Judge verifies all required checks against a single recipe snapshot. An unchanged snapshot reuses its active receipts. The receipt remains `local_fixture` with `formal_acceptance: false`. Use the same source and run directory until the run ends. To run the assertions without an Agent provider, use `python3 -B -m unittest tests.integration.test_native_goal`.
-
-## Staged Workflow regression path
-
-Run the trusted CLI from the repository root after preparing the freeze with `scripts/run.sh prepare`.
-
-```sh
-python3 -m goal.workflow start --root "$judge_root" --run-id cpu-01 --frozen "$freeze" --config "$config"
-python3 -m goal.workflow status --root "$judge_root" --run-id cpu-01
-python3 -m goal.workflow resume --root "$judge_root" --run-id cpu-01
-```
-
-The CPU example above requires a verified `train` freeze marked `local_fixture` with zero GPUs. Workflow checks the Task schema and preparation tool digests before starting. Keep the repository, freeze, private Judge root, and Clawo store outside the editable candidate directory.
-
-The staged CLI accepts either the CPU `local_fixture` path above or a managed `official_target` Workflow that is backed by an explicit, externally provisioned TARGET bridge. A configuration label or isolation metadata does not authorize a formal result. The Task `target` command must publish protected evidence, Judge must replay it, and the operator must provide and qualify the Linux identities, filesystem boundaries, GPU allocation, and cleanup described below. This checkout contains a runnable adapter, but macOS and CPU fixtures do not establish that those production properties hold.
-
-For manually bound CPU fixtures only, create `$judge_root/runs/cpu-01` and bind its collector and snapshot according to the [Judge Runtime record reference](../../judge/README.md#protected-runtime-records). Set `attempts` to `{}`. Set `workflow_digest` to the output of `python3 -B -c 'from goal.workflow.__main__ import fingerprint; print(fingerprint())'`. Use the same trusted Python and checkout for every Workflow command. The binder replaces `run.json` atomically under `.runtime.lock`. When the binder selects a new snapshot, it clears `attempts` in that same write. Workflow allocates new attempt IDs on demand. Standalone Judge attempts and old fixture-only runs cannot be resumed as integration runs. Keep their evidence and start with a fresh run ID.
-
-The JSON config has these fields:
-
-| Field | Meaning |
-| --- | --- |
-| `clawo_package` | Absolute path to the pinned package. Defaults to `WORKFLOW_CLAWO_PACKAGE` on start. |
-| `node` | Optional absolute Node.js 22 executable. Defaults to the executable on the trusted PATH on start. |
-| `tool_cwd` | Absolute trusted scheduler working directory. Defaults to the repository root. |
-| `scheduler_files` | Optional list of absolute trusted dependency paths to fingerprint in addition to scheduler argv files. |
-| `scheduled_checks`, `scheduler_argv` | Required business checks that use the scheduler, and its trusted argument prefix. Omit both for unscheduled checks. |
-| `engine` | Clawo Goal engine. Defaults to `codex`. The CPU repro replaces Goal execution with a stub. |
-
-The CLI binds the resolved Node executable and its SHA-256, the package path and pinned Clawo version. It checks the package's runtime JavaScript manifest and includes `runner.mjs` in the Workflow fingerprint. The operator owns dependency integrity, PATH, engine credentials and process supervision. The runner strips `NODE_OPTIONS` and `NODE_PATH`.
-
-`start` persists the binding before launching the owner. Under `$judge_root/runs/<id>/`, `runner.log` captures diagnostics, `runner.sock` carries local requests while active, and `clawo/<id>/` stores the Clawo run. Keep the root private (0700), with local Unix socket support. Only trusted processes may access it. The runner exits after a terminal verdict. `status` reads the original state and evidence after exit. `resume` launches a replacement only for a known detached, nonterminal run within budget. Never resubmit an uncertain start. Inspect the original run and log first.
-
-`cancel` requests cancellation through Clawo even while a verifier holds the workflow lock. A `cancelled: true` reply acknowledges the request. Check terminal status and independently confirm resource cleanup. SIGTERM and SIGINT request suspension for recovery. Status and resume return the handoff as JSON. Exit `2` denotes a blocked command or a terminal run without accepted evidence. A live run can return `0` with `accepted: false`. `formal_acceptance` is false for a `local_fixture`; it becomes true only when the current Final Judge receipt was produced from protected `official_target` evidence and all acceptance checks pass.
+`start` saves the binding before launch. If the response is lost, check the original run ID. `resume` can recover a known detached run within budget. `cancel` requests cancellation through Clawo. Check the terminal status. For a TARGET job already submitted, use the operator’s scheduler or bridge to check its state, stop it when required, and confirm resource release. `runner.log` records diagnostics and private `runner.sock` serves local requests during the run. Status reports `accepted` only for the current candidate and its complete evidence.
 
 ## Formal TARGET Workflow
 
 Use this path only in a Linux deployment where an operator has already provisioned four distinct non-root candidate, launch, collector, and Judge identities, private role directories, a GPU-capable Task sandbox, and a fixed launch-role entry point. Keep source and mounted assets immutable. Use a fresh Judge run directory and a separate protected TARGET evidence root.
 
-The Workflow config uses the same `clawo_package`, `collector`, and `expected` fields as the fixture path, omits `cpu_sandbox`, and adds one `target_bridge` object. The bridge `argv` prefix is fixed, and `files` names every trusted dependency not already covered by the Workflow fingerprint.
+The Workflow config binds `clawo_package`, `collector`, `expected`, and `target_bridge`. The bridge `argv` prefix is fixed, and `files` names every trusted dependency not already covered by the Workflow fingerprint.
 
 ```json
 {
@@ -290,6 +181,6 @@ WORKFLOW_CLAWO_PACKAGE="$probe/runtime/node_modules/@enderfga/claw-orchestrator"
   python3 -B -m unittest discover -s tests/workflow -t . -p 'test_workflow*.py' -v
 ```
 
-The integration tests use the per-run Unix socket, the pinned Clawo kernel and the real Judge CLI. The tests exercise repair routing for Data and Numerics, receipt and job recovery after a restart, and rejection of stale Final evidence. On Linux set `MODELADAPTER_TEST_BWRAP` to a pinned bubblewrap path to test native cancellation of an active collector and its child. The Goal executor, scheduler, BASE, and collector inputs are CPU fixtures. The separate Node write-denial test runs under the same UID. Neither test establishes production isolation. The automated suite does not run an Agent engine, production scheduler, GPU, or real TARGET training.
+The integration tests use the per-run Unix socket, the pinned Clawo kernel and the real Judge CLI. The tests exercise repair routing for Data and Numerics, receipt and job recovery after a restart, and rejection of stale Final evidence. The Goal executor, TARGET bridge, BASE, and collector inputs are CPU fixtures in `tests/`. The separate Node write-denial test runs under the same UID. Neither test establishes production isolation. The automated suite does not run an Agent engine, production scheduler, GPU, or real TARGET training.
 
 For Docker transfer, package a clean integration source tree. Exclude private run directories, tokens, local Node installations, existing evidence, and Agent state. After unpacking, install the pinned Clawo package and Python requirements in the container, then run the tests from the unpacked repository root. The tests create fresh Runtime records and freezes with paths local to that environment.

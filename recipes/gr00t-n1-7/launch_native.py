@@ -121,7 +121,7 @@ def replay_inputs(provenance, assets, roots):
     return root, entry, modality, flags
 
 
-def check_training_args(args, expected, output, *, gpus):
+def check_training_args(args, expected, output):
     require(type(args.bf16) is bool and type(args.fp16) is bool and not (args.bf16 and args.fp16),
             "invalid native precision flags")
     require(type(args.max_steps) is int and args.max_steps >= expected["steps"],
@@ -139,11 +139,10 @@ def check_training_args(args, expected, output, *, gpus):
         check_equal(f"native training.{key}", value, expected[key])
     check_equal("native train batch size", args.train_batch_size, expected["micro_batch_size"])
     check_equal("native process index", args.process_index, 0)
-    if gpus:
-        device_type = getattr(getattr(args, "device", None), "type", None)
-        count = getattr(args, "n_gpu", None)
-        require(device_type == "cuda" and type(count) is int and count == 1,
-                "native BASE requires CUDA TrainingArguments with n_gpu=1")
+    device_type = getattr(getattr(args, "device", None), "type", None)
+    count = getattr(args, "n_gpu", None)
+    require(device_type == "cuda" and type(count) is int and count == 1,
+            "native BASE requires CUDA TrainingArguments with n_gpu=1")
     require(Path(args.output_dir).resolve() == output and args.report_to == [],
             "native Trainer output or reporting differs from the BASE launch")
 
@@ -180,7 +179,7 @@ def approved_replay(config, approved, modality_json, modality, inputs, view, out
     return output if name is None else output / name
 
 
-def execute(root, entry, modality, provenance, flags, approved, modality_json, view, output, plan, training, *, gpus):
+def execute(root, entry, modality, provenance, flags, approved, modality_json, view, output, plan, training):
     experiment = import_module(EXPERIMENT)
     require(module_source(EXPERIMENT, experiment) == root / "gr00t/experiment/experiment.py",
             "experiment.run did not load from the bound upstream root")
@@ -214,7 +213,7 @@ def execute(root, entry, modality, provenance, flags, approved, modality_json, v
             nonlocal verified_args
             require(verified_args is None, "native BASE requires a single TrainingArguments instance")
             actual = make_args(*args, **kwargs)
-            check_training_args(actual, training, train_output, gpus=gpus)
+            check_training_args(actual, training, train_output)
             verified_args = actual
             return actual
 
@@ -242,8 +241,7 @@ def launch(output, contract):
     require(output.is_dir() and not any(inside(output, path) for path in [*roots, *assets.values()]),
             "BASE attempt must be an existing directory outside the bound inputs")
     gpus = contract["budget"]["gpus"]
-    require(type(gpus) is int and gpus in (0, 1),
-            "native BASE supports a single GPU or a zero-GPU fixture")
+    require(type(gpus) is int and gpus == 1, "native BASE requires a single GPU")
     require(os.environ.get("WORLD_SIZE", "1") == "1", "native BASE requires a single process")
     provenance = read_json(assets["config"] / "provenance.json")
     root, entry, modality, flags = replay_inputs(provenance, assets, roots)
@@ -275,7 +273,7 @@ def launch(output, contract):
                 with dataset_view(assets["dataset"], modality_config=assets["config"] / "modality.json",
                                   runtime_dir=runtime, derived_stats=assets.get("derived_stats")) as view:
                     window = execute(root, entry, modality, provenance, flags, approved, modality_json,
-                                     view, native_output, plan, contract["training"], gpus=gpus)
+                                     view, native_output, plan, contract["training"])
             finally:
                 os.chdir(cwd)
 

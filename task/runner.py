@@ -40,7 +40,7 @@ def validate_metric_values(values, declared, required, key):
 
 def collect(attempt, contract):
     expected = ["metrics.jsonl", "samples.json", "effective.json", "stdout.log", "stderr.log", "invocation.json",
-                *(["gpu-guard.json"] if contract["budget"]["gpus"] else []),
+                "gpu-guard.json",
                 *contract["base_launch"]["artifacts"]]
     for relative in expected:
         path = attempt / relative
@@ -50,21 +50,20 @@ def collect(attempt, contract):
             "BASE effective configuration does not match frozen training/assets")
     require(canonical(read_json(attempt / "samples.json")) == canonical(contract["training"]["sample_ids_by_rank"]),
             "BASE sample sequence does not match the frozen per-rank plan")
-    if contract["budget"]["gpus"]:
-        guard = read_json(attempt / "gpu-guard.json")
-        require(guard.get("status") == "idle", "BASE GPU launch guard did not prove an idle device")
-        require(guard.get("requested_devices") == contract["gpu_inventory"]["visible_devices"],
-                "BASE GPU launch guard device selectors do not match the frozen contract")
-        require(guard.get("selected_uuids") == contract["gpu_inventory"]["selected_uuids"],
-                "BASE GPU launch guard physical devices do not match the frozen contract")
-        require(guard.get("selected_compute_apps") == [],
-                "BASE GPU launch guard observed a compute process on a selected device")
-        floor = contract["budget"]["min_free_memory_mib"]
-        require(guard.get("min_free_memory_mib") == floor and
-                [row["uuid"] for row in guard["selected_rows"]] == guard["selected_uuids"] and
-                all(row["memory_free_mib"] >= floor and row["utilization_gpu_percent"] == 0
-                    for row in guard["selected_rows"]),
-                "BASE GPU launch guard snapshot does not meet the frozen memory and utilization policy")
+    guard = read_json(attempt / "gpu-guard.json")
+    require(guard.get("status") == "idle", "BASE GPU launch guard did not prove an idle device")
+    require(guard.get("requested_devices") == contract["gpu_inventory"]["visible_devices"],
+            "BASE GPU launch guard device selectors do not match the frozen contract")
+    require(guard.get("selected_uuids") == contract["gpu_inventory"]["selected_uuids"],
+            "BASE GPU launch guard physical devices do not match the frozen contract")
+    require(guard.get("selected_compute_apps") == [],
+            "BASE GPU launch guard observed a compute process on a selected device")
+    floor = contract["budget"]["min_free_memory_mib"]
+    require(guard.get("min_free_memory_mib") == floor and
+            [row["uuid"] for row in guard["selected_rows"]] == guard["selected_uuids"] and
+            all(row["memory_free_mib"] >= floor and row["utilization_gpu_percent"] == 0
+                for row in guard["selected_rows"]),
+            "BASE GPU launch guard snapshot does not meet the frozen memory and utilization policy")
     try:
         lines = (attempt / "metrics.jsonl").read_text().splitlines()
         records = [decode_json(line) for line in lines]
@@ -274,20 +273,17 @@ def run_base(contract, baseline, contract_path):
         guard_status = None
         performance_may_be_affected = False
         try:
-            if contract["budget"]["gpus"]:
-                # Deliberately the last operation before Popen: no BASE
-                # Python/Torch code has loaded CUDA when the guard runs.
-                guard_started = time.monotonic()
-                try:
-                    guard = check_gpu_launch(contract["gpu_inventory"],
-                                            contract["budget"]["min_free_memory_mib"], attempt)
-                except BaseException:
-                    guard_elapsed = time.monotonic() - guard_started
-                    guard_status = "blocked"
-                    raise
+            guard_started = time.monotonic()
+            try:
+                guard = check_gpu_launch(contract["gpu_inventory"],
+                                        contract["budget"]["min_free_memory_mib"], attempt)
+            except BaseException:
                 guard_elapsed = time.monotonic() - guard_started
-                guard_status = guard["status"]
-                performance_may_be_affected = guard["performance_may_be_affected"]
+                guard_status = "blocked"
+                raise
+            guard_elapsed = time.monotonic() - guard_started
+            guard_status = guard["status"]
+            performance_may_be_affected = guard["performance_may_be_affected"]
             # Recheck the whole-preparation deadline after the guard. Slow
             # inspection or hashing must consume the wall budget, not be
             # treated as free time outside it.

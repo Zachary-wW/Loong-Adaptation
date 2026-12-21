@@ -7,8 +7,8 @@ from pathlib import Path
 from task import TaskError
 from task.schema import require
 
-from .bindings import TARGET, Run, load_run, subdir
-from .checks import Evidence, evaluate
+from .bindings import Run, load_run
+from .checks import evaluate
 from .model import FINAL, VERDICTS, Attempt, Request, Status, Verdict
 from .receipts import Receipt, Slot, active, lock, publish, replay, sync
 
@@ -45,19 +45,19 @@ def verify(directory: Path, request: Request) -> Result:
             receipt = replay(run, request.check_id, slot)
             if receipt is not None:
                 return _result(run, receipt)
-            require(not os.path.lexists(slot.evidence), "interrupted attempt has no receipt; use a new active attempt")
-            subdir(slot.directory, "raw", create=True)
+            marker = slot.directory / "raw"
+            require(not os.path.lexists(marker), "interrupted attempt has no receipt; use a new active attempt")
+            marker.mkdir(mode=0o700)
             for parent in (slot.directory, *slot.directory.parents):
                 sync(parent)
                 if parent == directory:
                     break
-        evidence = Evidence(slot.evidence)
-        verdict = evaluate(run, request.check_id, attempt, evidence)
+        verdict = evaluate(run, request.check_id)
         with lock(runtime_lock):
             current = load_run(directory, request)
             _context(current, request, slot)
             require(current.identity == run.identity, "candidate or effective run binding changed during verification")
-            return _result(current, publish(current, request.check_id, slot, verdict, evidence.artifacts))
+            return _result(current, publish(current, request.check_id, slot, verdict))
 
 
 def accept(directory: Path, request: Request) -> Result:
@@ -78,11 +78,7 @@ def accept(directory: Path, request: Request) -> Result:
         status = next(verdict for verdict in VERDICTS if verdict in statuses)
         if status is not Status.PASS:
             return Result(status, "required checks do not authorize acceptance", checks=checks)
-        if run.mode == TARGET:
-            # Acceptance re-reads the protected TARGET evidence before the
-            # formal receipt is published, not merely when Integrity was run.
-            require(run.target is not None, "protected TARGET evidence is unavailable")
-            run.target.verify(run.snapshot)
+        run.target.verify(run.snapshot)
         attempt = run.attempts.get(FINAL)
         if attempt is None:
             return Result(Status.NOT_RUN, "no active Final Contract attempt", checks=checks)
@@ -93,9 +89,8 @@ def accept(directory: Path, request: Request) -> Result:
         for check in checks:
             active(run.attempts[check])
         if receipt is None:
-            reason = ("all current protected TARGET checks passed" if run.mode == TARGET
-                      else "all current fixture checks passed")
-            receipt = publish(run, FINAL, slot, Verdict(Status.PASS, reason), {}, checks=checks)
+            verdict = Verdict(Status.PASS, "all current protected TARGET checks passed")
+            receipt = publish(run, FINAL, slot, verdict, checks=checks)
         return _result(run, receipt, checks=checks)
 
 

@@ -3,17 +3,23 @@
 import json
 import os
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from goal.workflow.attempts import Attempts
+from goal.workflow.io import Clawo, RemoteError, locked, read, save
+from judge.model import CHECKS, FINAL
 from task.preflight import sha256_file
-from tests.workflow.fixtures.runner import finished_run, runner_env, runner_logs
+from task.schema import digest
 from tests.cli_fixture import ROOT
 from tests.target_fixture import EXPECTED, TargetFixture
-from goal.workflow.io import save
+from tests.workflow.fixtures.runner import finished_run, owner, runner_env, runner_logs
 
 
 PACKAGE = os.environ.get("WORKFLOW_CLAWO_PACKAGE")
@@ -29,11 +35,18 @@ class TargetWorkflowTests(TargetFixture):
         self.scenario = {
             "test_placement_repair_only_submits_corrected_target": "placement",
             "test_placement_repeat_keeps_target_unbound": "placement-repeat",
+            "test_placement_rejects_writes_outside_frozen_scope": "placement-unauthorized",
+            "test_placement_and_judge_repairs_share_budget": "placement-budget",
+            "test_precision_placement_reopens_adaptation": "placement-precision",
+            "test_precision_data_regression_returns_to_adaptation": "data-regression",
+            "test_unchanged_failed_candidate_preserves_remaining_repair": "unchanged",
         }.get(self._testMethodName, "managed")
         if self.scenario.startswith("placement"):
             self.task["write_paths"].append("data")
             self.task["placement"] = {"model_key": "fixture", "paths": {
                 "model": "model", "data": "data", "WORK_LOG.md": "log"}}
+        if self.scenario == "unchanged":
+            self.task["budget"]["max_repair_rounds"] = 2
         self.save()
         self.prepare_freeze()
         self.candidate_workspace = self.root / "target"
@@ -41,6 +54,12 @@ class TargetWorkflowTests(TargetFixture):
         save(self.candidate_workspace / "model/recipe.json",
              {"registry": "fixture", "builder": "native", "sampler": "stride"})
         self.collector = self.make_collector()
+        if self.scenario == "data-regression":
+            source = self.collector.read_text()
+            self.collector.write_text(source.replace(
+                '"builder": "Builder"',
+                '"builder": "Builder" if recipe["builder"] == "native" else "FallbackBuilder"',
+            ))
         self.bwrap = self.make_bwrap()
         self.protected = self.root / "judge"
         self.protected.mkdir(mode=0o700)
@@ -118,11 +137,13 @@ class TargetWorkflowTests(TargetFixture):
             args += ["--config", str(self.workflow_config), "--frozen", str(self.output)]
         return args
 
-    def run_cli(self, operation, run, *, code=0):
+    def run_cli(self, operation, run, *, code=0, raw=False):
         result = subprocess.run([sys.executable, "-B", "-m", "goal.workflow", *self.args(operation, run)],
                                 cwd=ROOT, env=runner_env(self.protected, self.scenario), capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, code,
                          result.stdout + result.stderr + "\n" + runner_logs(self.protected))
+        if raw:
+            return result
         self.assertTrue(result.stdout, result.stderr)
         return json.loads(result.stdout)
 
@@ -132,6 +153,36 @@ class TargetWorkflowTests(TargetFixture):
     @staticmethod
     def jsonl(path):
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def receipt_path(self, directory, check):
+        record = read(directory / "run.json")
+        candidate = record["current_candidate"]["candidate_id"]
+        attempt = record["attempts"][check]["attempt_id"]
+        return directory / "receipts" / candidate / check / attempt / "receipt.json"
+
+    def assert_formal_acceptance(self, directory, status):
+        self.assertTrue(status["accepted"], status)
+        self.assertIs(status["formal_acceptance"], True)
+        self.assertEqual(status["evidence_kind"], "official_target")
+        self.assertEqual((status["state"], status["outcome"]), ("completed", "verified"))
+        verdict = status["run_contract_verdict"]
+        self.assertIs(verdict["passed"], True)
+        self.assertEqual(status["checks"][FINAL]["evidence_ids"], [verdict["evidenceId"]])
+        final = read(self.receipt_path(directory, FINAL))
+        self.assertEqual(final["body_sha256"], digest(final["body"]))
+        self.assertEqual(final["body"]["status"], "PASS")
+        self.assertEqual(final["body"]["evidence_kind"], "official_target")
+        self.assertIs(final["body"]["formal_acceptance"], True)
+        self.assertEqual(set(final["body"]["checks"]), set(CHECKS))
+        for check, ref in final["body"]["checks"].items():
+            with self.subTest(check=check):
+                path = self.receipt_path(directory, check)
+                self.assertEqual(directory / ref["path"], path)
+                self.assertEqual(status["checks"][check]["attempt_id"], ref["attempt_id"])
+                envelope = read(path)
+                self.assertEqual(envelope["body_sha256"], ref["body_sha256"])
+                self.assertEqual(envelope["body"]["candidate_digest"], status["current_candidate"]["candidate_digest"])
+                self.assertEqual(envelope["body"]["status"], "PASS")
 
     def test_operator_launcher_preserves_binding_through_judge(self):
         # CPU-only protocol fixture. It provides no isolation.
@@ -155,11 +206,13 @@ os.execv(args.python, [args.python, "-I", "-B", args.collector, *collector])
         template = json.loads(self.template.read_text())
         save(self.template, {**template, "sandbox": sandbox})
         run = "operator"
-        self.run_cli("start", run)
+        self.assertEqual(self.run_cli("start", run)["evidence_kind"], "official_target")
         self.terminal(run)
-        result = self.run_cli("status", run)
-        self.assertTrue(result["accepted"], result)
-        record = json.loads((self.protected / "runs" / run / "run.json").read_text())
+        directory = self.protected / "runs" / run
+        self.assert_formal_acceptance(directory, self.run_cli("status", run))
+        duplicate = self.run_cli("start", run, code=2, raw=True)
+        self.assertIn("already bound", duplicate.stderr)
+        record = read(directory / "run.json")
         evidence = Path(record["target"]["path"])
         self.assertEqual(json.loads((evidence / "target-record.json").read_text())["sandbox"], sandbox)
         for check in ("functional", "data", "numerics"):
@@ -180,6 +233,11 @@ os.execv(args.python, [args.python, "-I", "-B", args.collector, *collector])
         self.assertNotIn("target", json.loads((self.protected / "runs" / run / "run.json").read_text()))
 
     def test_placement_repair_only_submits_corrected_target(self):
+        from scripts.rsi.distill import distill
+        from scripts.rsi.harvest import harvest
+
+        save(self.workflow_config, {**read(self.workflow_config),
+                                    "rsi_policy": {"version": "1", "rules": {"misplaced_model": "place_model"}}})
         run = "placement"
         self.run_cli("start", run)
         self.terminal(run)
@@ -194,6 +252,16 @@ os.execv(args.python, [args.python, "-I", "-B", args.collector, *collector])
         self.assertFalse((snapshot / "data/wrong.py").exists())
         self.assertEqual(self.jsonl(directory / "goals.jsonl"),
                          ["adaptation-goal", "adaptation-goal", "precision-goal"])
+        self.assertEqual(result["actions_remaining"], 0)
+        hint, = self.jsonl(directory / "hints.jsonl")
+        self.assertEqual(hint["action"], "place_model")
+        event, = (directory / "rsi-events").glob("*.json")
+        self.assertEqual(read(event)["signals"], ["misplaced_model"])
+        self.assertNotIn("wrong.py", event.read_text())
+        self.assertEqual(harvest(directory, read)[0], [read(event)])
+        draft, = distill(directory, read)["drafts"]
+        self.assertTrue(draft["needs_review"])
+        self.assertEqual(draft["placement"]["passing_candidate"], result["current_candidate"]["candidate_id"])
 
     def test_numeric_failure_repairs_with_protected_target(self):
         run = "target-repair"
@@ -204,9 +272,7 @@ os.execv(args.python, [args.python, "-I", "-B", args.collector, *collector])
         result = self.run_cli("status", run)
         directory = self.protected / "runs" / run
         record = json.loads((directory / "run.json").read_text())
-        self.assertTrue(result["accepted"], result)
-        self.assertTrue(result["formal_acceptance"], result)
-        self.assertEqual(result["checks"]["numerics"]["status"], "PASS")
+        self.assert_formal_acceptance(directory, result)
         jobs = json.loads((directory / "attempts.json").read_text())["jobs"]
         current_job = next(job for job in jobs.values()
                            if job["candidate_id"] == record["current_candidate"]["candidate_id"])
@@ -224,10 +290,10 @@ os.execv(args.python, [args.python, "-I", "-B", args.collector, *collector])
         self.assertTrue(Path(relation["path"]).is_dir())
         self.assertEqual(json.loads((Path(relation["path"]) / "target-record.json").read_text())
                          ["candidate_id"], result["current_candidate"]["candidate_id"])
-        final = next((directory / "receipts").glob(f"*/final_contract/*/receipt.json"))
-        body = json.loads(final.read_text())["body"]
-        self.assertEqual(body["evidence_kind"], "official_target")
-        self.assertIs(body["formal_acceptance"], True)
+        failed, = [read(path)["body"] for path in directory.glob("receipts/*/numerics/*/receipt.json")
+                   if path.parents[2].name != result["current_candidate"]["candidate_id"]]
+        self.assertEqual(failed["status"], "FAIL")
+        self.assertNotEqual(failed["candidate_digest"], result["current_candidate"]["candidate_digest"])
 
     def test_stale_candidate_response_is_rejected(self):
         run = "target-stale"
@@ -288,12 +354,279 @@ os.execv(args.python, [args.python, "-I", "-B", args.collector, *collector])
         self.terminal(run)
         job = next((self.bridge_state).glob("*/state.json"))
         job_id = json.loads(job.read_text())["job_id"]
+        self.assertEqual(self.jsonl(job.with_name("submissions.jsonl")), [job.parent.name])
         before = {path: path.read_bytes() for path in self.bridge_state.rglob("*") if path.is_file()}
         result = self.run_cli("resume", run)
         self.assertTrue(result["accepted"], result)
         after = {path: path.read_bytes() for path in self.bridge_state.rglob("*") if path.is_file()}
         self.assertEqual(after, before)
         self.assertEqual(json.loads(job.read_text())["job_id"], job_id)
+
+
+    def test_placement_rejects_writes_outside_frozen_scope(self):
+        run = "placement-unauthorized"
+        self.run_cli("start", run)
+        self.terminal(run)
+        status = self.run_cli("status", run, code=2)
+        directory = self.protected / "runs" / run
+        self.assertFalse(status["accepted"])
+        self.assertEqual(status["placement"]["status"], "BLOCKED")
+        self.assertEqual(status["actions_remaining"], 1)
+        self.assertEqual(self.jsonl(directory / "goals.jsonl"), ["adaptation-goal"])
+        self.assertEqual(list(self.bridge_state.iterdir()), [])
+        self.assertFalse((directory / "receipts").exists())
+
+    def test_precision_placement_reopens_adaptation(self):
+        run = "placement-precision"
+        self.run_cli("start", run)
+        self.terminal(run)
+        directory = self.protected / "runs" / run
+        status = self.run_cli("status", run)
+        self.assert_formal_acceptance(directory, status)
+        self.assertEqual(status["actions_remaining"], 0)
+        self.assertEqual(self.jsonl(directory / "goals.jsonl"),
+                         ["adaptation-goal", "precision-goal", "adaptation-goal", "precision-goal"])
+
+    def test_placement_and_judge_repairs_share_budget(self):
+        run = "placement-budget"
+        save(self.candidate_workspace / "model/recipe.json",
+             {"registry": "fixture", "builder": "native", "sampler": "stride", "delta": 0.5})
+        self.run_cli("start", run)
+        self.terminal(run)
+        status = self.run_cli("status", run, code=2)
+        directory = self.protected / "runs" / run
+        self.assertFalse(status["accepted"])
+        self.assertEqual(status["actions_remaining"], 0)
+        self.assertEqual(status["checks"]["numerics"]["status"], "FAIL")
+        self.assertEqual(self.jsonl(directory / "goals.jsonl"),
+                         ["adaptation-goal", "adaptation-goal", "precision-goal"])
+        self.assertEqual(list(directory.glob(f"receipts/*/{FINAL}/*/receipt.json")), [])
+
+    def test_precision_data_regression_returns_to_adaptation(self):
+        from scripts.rsi.distill import distill
+        from scripts.rsi.harvest import harvest
+
+        save(self.workflow_config, {**read(self.workflow_config),
+                                    "rsi_policy": {"version": "1", "rules": {"builder": "builder"}}})
+        run = "data-regression"
+        self.run_cli("start", run)
+        self.terminal(run)
+        directory = self.protected / "runs" / run
+        status = self.run_cli("status", run)
+        self.assert_formal_acceptance(directory, status)
+        self.assertEqual(self.jsonl(directory / "goals.jsonl"),
+                         ["adaptation-goal", "precision-goal", "adaptation-goal", "precision-goal"])
+        self.assertEqual(status["actions_remaining"], 0)
+        failed, = [body for path in directory.glob("receipts/*/data/*/receipt.json")
+                   if (body := read(path)["body"])["status"] == "FAIL"]
+        self.assertEqual(failed["reason"], "unexpected observed builder")
+        hint, = self.jsonl(directory / "hints.jsonl")
+        self.assertEqual(hint["action"], "builder")
+        event_path, = (directory / "rsi-events").glob("*.json")
+        event = read(event_path)
+        self.assertEqual(event["signals"], ["builder"])
+        self.assertEqual(event["policy_digest"], hint["policy_digest"])
+        self.assertFalse(event["formal_acceptance"])
+        self.assertEqual(harvest(directory, read),
+                         ([event], read(self.receipt_path(directory, FINAL))["body_sha256"]))
+        draft, = distill(directory, read)["drafts"]
+        self.assertEqual(draft["action"], "builder")
+        self.assertTrue(draft["needs_review"])
+
+    def test_unchanged_failed_candidate_preserves_remaining_repair(self):
+        run = "unchanged-numerics"
+        save(self.candidate_workspace / "model/recipe.json",
+             {"registry": "fixture", "builder": "native", "sampler": "stride", "delta": 0.5})
+        self.run_cli("start", run)
+        self.terminal(run)
+        status = self.run_cli("status", run, code=2)
+        self.assertFalse(status["accepted"])
+        self.assertIn("unchanged candidate", status["reason"])
+        self.assertEqual(status["actions_remaining"], 1)
+        self.assertEqual(status["checks"]["numerics"]["status"], "FAIL")
+        self.assertEqual(len(list(self.bridge_state.iterdir())), 1)
+
+    def test_cancel_and_offline_state_without_live_dispatch(self):
+        self.scenario = "pause"
+        run = "cancel-draft"
+        self.run_cli("start", run)
+        directory = self.protected / "runs" / run
+        self.wait((directory / "goals.jsonl").exists)
+        client = owner(self.protected, run)
+        with self.assertRaisesRegex(RemoteError, "wrong run ID"):
+            client.request("cancel", runId="another-run")
+        with locked(directory, "workflow.lock"):
+            self.assertTrue(self.run_cli("cancel", run)["cancelled"])
+        self.assertEqual(self.terminal(run)["state"], "cancelled")
+        self.assertEqual(client.state()[0]["state"], "cancelled")
+        with self.assertRaisesRegex(RemoteError, "unavailable"):
+            client.state(live=True)
+        with self.assertRaisesRegex(RemoteError, "unavailable"):
+            client.request("steer", text="stale")
+        status = self.run_cli("status", run, code=2)
+        self.assertEqual(status["state"], "cancelled")
+        self.assertFalse(status["accepted"])
+        self.assertEqual(list(self.bridge_state.iterdir()), [])
+
+    def test_replayed_handoff_does_not_queue_the_same_steer_again(self):
+        self.scenario = "pause"
+        run = "replayed-handoff"
+        self.run_cli("start", run)
+        directory = self.protected / "runs" / run
+        self.wait((directory / "goals.jsonl").exists)
+        attempts = Attempts(read(directory / "binding.json"))
+        exchange = Clawo._exchange
+        sent = []
+
+        def lose_first_reply(client, channel, request):
+            reply = exchange(client, channel, request)
+            sent.append(request["text"])
+            if len(sent) == 1:
+                raise ConnectionResetError("Clawo closed before replying")
+            return reply
+
+        try:
+            with patch.object(Clawo, "_exchange", lose_first_reply):
+                for evidence in ("precision-gate-v01-01", "precision-gate-v02-01"):
+                    attempts.steer("precision", evidence)
+            self.assertEqual(len(sent), 3)
+            self.assertEqual(sent[0], sent[1])
+            events = self.jsonl(directory / "clawo" / run / "events.jsonl")
+            self.assertEqual([e["text"] for e in events if e["type"] == "steer"], sent[1:])
+        finally:
+            self.run_cli("cancel", run)
+            self.terminal(run)
+
+    def test_terminal_status_rejects_missing_or_conflicting_evidence(self):
+        run = "stale-final"
+        self.run_cli("start", run)
+        self.terminal(run)
+        directory = self.protected / "runs" / run
+        status = self.run_cli("status", run)
+        self.assert_formal_acceptance(directory, status)
+        for check in (*CHECKS, FINAL):
+            with self.subTest(missing=check):
+                path = self.receipt_path(directory, check)
+                saved = path.rename(path.with_suffix(".saved"))
+                try:
+                    self.assertFalse(self.run_cli("status", run, code=2)["accepted"])
+                finally:
+                    saved.rename(path)
+
+        for check, wrong in (("numerics", {"candidate_id": "other-candidate"}),
+                             ("numerics", {"attempt_id": "unrelated"}),
+                             ("numerics", {"check_id": "data"}),
+                             (FINAL, {"checks": {}})):
+            with self.subTest(wrong=wrong):
+                path = self.receipt_path(directory, check)
+                original = read(path)
+                body = {**original["body"], **wrong}
+                save(path, {"body": body, "body_sha256": digest(body)})
+                try:
+                    self.assertFalse(self.run_cli("status", run, code=2)["accepted"])
+                finally:
+                    save(path, original)
+
+        def reject_change(path, change):
+            value = read(path)
+            save(path, change(value))
+            try:
+                rejected = self.run_cli("status", run, code=2, raw=True)
+                if rejected.stdout:
+                    self.assertFalse(json.loads(rejected.stdout)["accepted"])
+            finally:
+                save(path, value)
+
+        evidence_id = status["run_contract_verdict"]["evidenceId"]
+        bundle = directory / "clawo" / run / "evidence" / evidence_id / "bundle.json"
+        reject_change(bundle, lambda value: {**value, "runId": "wrong-run"})
+        reject_change(directory / "run.json", lambda value: {
+            **value, "attempts": {**value["attempts"], "numerics": {
+                **value["attempts"]["numerics"], "valid_until": int(time.time()) - 1,
+            }},
+        })
+        target = Path(read(directory / "run.json")["target"]["path"])
+        metrics = target / "numerics/run-001/metrics.jsonl"
+        original = metrics.read_bytes()
+        mode = stat.S_IMODE(metrics.stat().st_mode)
+        metrics.chmod(mode | stat.S_IWUSR)
+        metrics.write_bytes(original + b"\n")
+        metrics.chmod(mode)
+        try:
+            self.run_cli("status", run, code=2, raw=True)
+        finally:
+            metrics.chmod(mode | stat.S_IWUSR)
+            metrics.write_bytes(original)
+            metrics.chmod(mode)
+        self.assert_formal_acceptance(directory, self.run_cli("status", run))
+        binding = directory / "binding.json"
+        save(binding, {**read(binding), "evidence_kind": "official_base"})
+        result = self.run_cli("resume", run, code=2, raw=True)
+        self.assertIn("frozen task", result.stderr)
+
+    def test_resume_reuses_published_judge_receipts(self):
+        for check in ("numerics", FINAL):
+            with self.subTest(check=check):
+                self.scenario = "interrupt-" + check
+                run = "resume-" + check.replace("_", "-")
+                self.run_cli("start", run)
+                directory = self.protected / "runs" / run
+                boundary = directory / "published"
+                self.wait(boundary.is_file)
+                pid = read(boundary)["pid"]
+                try:
+                    os.kill(int((directory / "owner.pid").read_text()), signal.SIGKILL)
+                finally:
+                    os.kill(pid, signal.SIGKILL)
+                receipt = self.receipt_path(directory, check)
+                before = (receipt.stat().st_ino, receipt.stat().st_mtime_ns, receipt.read_bytes())
+                submissions = {path: path.read_bytes() for path in self.bridge_state.glob("*/submissions.jsonl")}
+                self.assertTrue(self.run_cli("status", run)["detached"])
+                self.scenario = "managed"
+                self.run_cli("resume", run)
+                self.terminal(run)
+                self.assert_formal_acceptance(directory, self.run_cli("status", run))
+                self.assertEqual(
+                    {path: path.read_bytes() for path in self.bridge_state.glob("*/submissions.jsonl")}, submissions,
+                )
+                self.assertEqual((receipt.stat().st_ino, receipt.stat().st_mtime_ns, receipt.read_bytes()), before)
+
+    def test_start_requires_formal_configuration(self):
+        config = read(self.workflow_config)
+        for field, reason in (("collector", "managed collector"),
+                              ("target_bridge", "explicit target_bridge")):
+            with self.subTest(missing=field):
+                save(self.workflow_config, {key: value for key, value in config.items() if key != field})
+                result = self.run_cli("start", f"missing-{field}", code=2, raw=True)
+                self.assertIn(reason, result.stderr)
+        self.assertEqual(list(self.bridge_state.iterdir()), [])
+        self.assertEqual(list(self.protected.glob("runs/*/binding.json")), [])
+
+    def test_start_rejects_legacy_fixture_freeze_before_launch(self):
+        task_path = self.frozen / "task.yaml"
+        save(task_path, {**read(task_path), "evidence_kind": "local_fixture"})
+        result = self.run_cli("start", "legacy-fixture", code=2, raw=True)
+        self.assertIn("requires official_base", result.stderr)
+        self.assertEqual(list(self.bridge_state.iterdir()), [])
+        self.assertEqual(list(self.protected.glob("runs/*/binding.json")), [])
+
+    def test_start_rejects_retired_configuration(self):
+        config = read(self.workflow_config)
+        for overrides, reason in (
+            ({"judge_argv": [sys.executable]}, "Judge command is fixed"),
+            ({"cpu_sandbox": {}}, "CPU sandbox"),
+            ({"scheduler_argv": [sys.executable]}, "target_bridge for scheduling"),
+            ({"scheduled_checks": ["numerics"]}, "target_bridge for scheduling"),
+            ({"scheduled_checks": False}, "target_bridge for scheduling"),
+            ({"scheduled_checks": None}, "target_bridge for scheduling"),
+        ):
+            field = next(iter(overrides))
+            with self.subTest(field=field):
+                save(self.workflow_config, {**config, **overrides})
+                result = self.run_cli("start", field.replace("_", "-"), code=2, raw=True)
+                self.assertIn(reason, result.stderr)
+        self.assertEqual(list(self.bridge_state.iterdir()), [])
+        self.assertEqual(list(self.protected.glob("runs/*/binding.json")), [])
 
 
 if __name__ == "__main__":

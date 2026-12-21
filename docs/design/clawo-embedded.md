@@ -45,7 +45,7 @@ WORKFLOW_CLAWO_PACKAGE=/path/to/node_modules/@enderfga/claw-orchestrator \
 
 - 已绑定的启动请求即使丢失应答也不重新提交。查询只读状态和证据时，若 Runner 在连接后退出，可以从存储重读。验证回调、回修和取消不能用缓存状态冒充在线应答。
 - 正常停机后，测试分别恢复到通过和取消到终态。进程被强制停止的测试覆盖了调度提交、Numerics 回执和 Final 回执三个边界，核对恢复后作业没有重复提交、已发布的回执没有被替换。
-- 取消请求可在验证进程持有 Workflow 锁时送达。隔离环境中的进程树回收仍需 Linux bubblewrap 测试。操作步骤见[本地 CPU 测试](../local-cpu-testing.md)。
+- 取消请求可在验证进程持有 Workflow 锁时送达。部署环境仍需验证实际运行器的进程树回收。操作步骤见[本地 CPU 测试](../local-cpu-testing.md)。
 
 ## 运行机制
 

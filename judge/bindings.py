@@ -11,23 +11,14 @@ from task.preflight import overlaps, readonly_paths, sha256_file
 from task.runner import decode_json
 from task.schema import digest, fields, integer, require, text
 
-from .isolation import CpuSandbox
 from .model import CHECKS, FINAL, Attempt, Identity, Request, identifier, sha256
 from .target import TargetEvidence, load as load_target
 
 RUN_VERSION = "1"
-FIXTURE = "local_fixture"
 TARGET = "official_target"
 FUNCTIONAL_FIELDS = ("registry", "schema", "dataset", "model", "trainer")
 DATA_FIELDS = ("builder", "sampler")
 MAX_RAW_BYTES = 1024 * 1024
-
-
-def require_fixture_execution(mode: str) -> None:
-    # Mode describes evidence, not authority to run candidate code. The only
-    # local executor runs trusted fixtures under the Judge's OS identity.
-    require(mode == FIXTURE,
-            "formal launch requires an independently trusted execution adapter with enforceable candidate isolation; none is available")
 
 
 def judge_digest() -> str:
@@ -93,15 +84,12 @@ class Run:
     directory: Path
     frozen: Path
     snapshot: Path
-    collector: Path
-    timeout: int
     expected: dict[str, str]
     contract: dict
     attempts: dict[str, Attempt]
     identity: Identity
     mode: str
-    target: TargetEvidence | None = None
-    sandbox: CpuSandbox | None = None
+    target: TargetEvidence
 
 
 def run_directory(root_value: str, run_id: str) -> Path:
@@ -113,23 +101,16 @@ def run_directory(root_value: str, run_id: str) -> Path:
 
 def load_run(directory: Path, request: Request) -> Run:
     record = decode_json(read_bytes(directory / "run.json", protected=True))
+    require(isinstance(record, dict) and record.get("mode") == TARGET,
+            "unsupported execution mode: Judge requires official_target")
     stable_fields = ("schema_version", "task_id", "run_id", "mode", "frozen", "freeze_digest",
-                     "judge_digest", "workflow_digest", "collector", "expected")
-    if record.get("mode") == TARGET:
-        stable_fields += ("target",)
-        if "baseline_snapshot_digest" in record:
-            sha256(record["baseline_snapshot_digest"], "baseline_snapshot_digest")
-            stable_fields += ("baseline_snapshot_digest",)
-    if "cpu_sandbox" in record:
-        stable_fields += ("cpu_sandbox",)
+                     "judge_digest", "workflow_digest", "collector", "expected", "target")
+    if "baseline_snapshot_digest" in record:
+        sha256(record["baseline_snapshot_digest"], "baseline_snapshot_digest")
+        stable_fields += ("baseline_snapshot_digest",)
     fields(record, "run binding", (*stable_fields, "current_candidate", "attempts"))
     require(record["schema_version"] == RUN_VERSION, "unsupported run binding schema_version")
     require(record["task_id"] == request.task_id and record["run_id"] == request.run_id, "run/task identity mismatch")
-    mode = record["mode"]
-    if mode != TARGET:
-        # Preserve the existing diagnostic for unbound formal modes: only the
-        # trusted local fixture executor may launch candidate code.
-        require_fixture_execution(mode)
     require(sha256(record["judge_digest"], "judge_digest") == judge_digest(), "Judge source digest changed")
     sha256(record["workflow_digest"], "workflow_digest")
 
@@ -157,17 +138,10 @@ def load_run(directory: Path, request: Request) -> Run:
     raw_contract = read_bytes(frozen / "task.yaml")
     require(raw_identity(raw_contract) == pinned["artifacts"]["task.yaml"], "frozen task artifact digest mismatch")
     contract = decode_json(raw_contract)
-    if mode == TARGET:
-        require(contract["evidence_kind"] == "official_base",
-                "official_target requires evidence_kind: official_base")
-        require(contract["budget"]["gpus"] > 0,
-                "official_target requires a positive GPU allocation")
-    else:
-        require_fixture_execution(contract["evidence_kind"])
-        require(contract["budget"]["gpus"] == 0, "local_fixture requires a zero GPU allocation")
-    sandbox = CpuSandbox.bind(record["cpu_sandbox"]) if "cpu_sandbox" in record else None
-    if sandbox:
-        sandbox.verify()
+    require(contract["evidence_kind"] == "official_base",
+            "official_target requires evidence_kind: official_base")
+    require(contract["budget"]["gpus"] > 0,
+            "official_target requires a positive GPU allocation")
     require(not any(overlaps(root, path) for path in [Path(contract["transplant_path"]), *readonly_paths(contract)]),
             "Judge root overlaps the frozen inputs or the editable TARGET")
     for side in ("base_env", "target_env"):
@@ -196,15 +170,11 @@ def load_run(directory: Path, request: Request) -> Run:
     for key, value in expected.items():
         text(value, f"expected.{key}")
 
-    target = None
-    if mode == TARGET:
-        target = load_target(record["target"], judge_root=root, frozen=frozen,
-                             freeze_digest=expected_freeze, contract=contract,
-                             snapshot=snapshot, collector_digest=collector_digest)
+    target = load_target(record["target"], judge_root=root, frozen=frozen,
+                         freeze_digest=expected_freeze, contract=contract,
+                         snapshot=snapshot, collector_digest=collector_digest)
     env_launch = digest({"frozen": frozen_record["env_launch_digest"], "collector": settings,
-                         "path": str(collector), "expected": expected,
-                         **({"target": target.record_sha256} if target else {}),
-                         **({"cpu_sandbox": record["cpu_sandbox"]} if sandbox else {})})
+                         "path": str(collector), "expected": expected, "target": target.record_sha256})
     identity = Identity(request.task_id, request.run_id, contract["scope"], request.candidate_id,
                         digest({**candidate, "env_launch_digest": env_launch}), expected_freeze,
                         frozen_record["base_assets_digest"], env_launch, record["judge_digest"],
@@ -216,5 +186,4 @@ def load_run(directory: Path, request: Request) -> Run:
         fields(value, f"attempts.{check}", ("attempt_id", "valid_until"))
         attempts[check] = Attempt(identifier(value["attempt_id"], f"{check} attempt_id"),
                                   integer(value["valid_until"], f"{check} valid_until", 1))
-    return Run(directory, frozen, snapshot, collector, timeout, expected, contract, attempts,
-               identity, mode, target, sandbox)
+    return Run(directory, frozen, snapshot, expected, contract, attempts, identity, TARGET, target)

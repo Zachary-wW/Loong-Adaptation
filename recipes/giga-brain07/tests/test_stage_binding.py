@@ -13,6 +13,8 @@ from pathlib import Path
 
 import yaml
 
+from tests.cli_fixture import gpu_environment
+
 
 ROOT = Path(__file__).resolve().parents[3]
 STAGE = ROOT / "recipes/giga-brain07/stage_binding.py"
@@ -523,29 +525,28 @@ cuda = SimpleNamespace(is_available=lambda: False)
         self.assertEqual((stage_root / "approved-config.json").read_bytes(), approved)
         self.assertEqual(json.loads(Path(task["assets"]["config"]["path"]).read_bytes())["models"], expected_models)
 
-        # Use the real task CLI and staged collector in a separate CPU contract.
-        # The fixture's native doubles report accelerator fields, but never use CUDA.
-        task["evidence_kind"] = "local_fixture"
-        task["budget"].update(gpus=0, max_gpu_hours=0)
+        env = gpu_environment(self.root / "fixture-bin")
+        device = task["base_launch"]["env"]["CUDA_VISIBLE_DEVICES"]
+        stub = self.root / "fixture-bin" / "nvidia-smi"
+        stub.write_text(stub.read_text().replace("0,GPU-fixture-zero", f"{device},GPU-stage-test"))
         task["base_launch"]["entrypoint"] = task["assets"]["probe"]["path"]
         task["base_launch"]["args"].remove("{probe}")
-        task["base_launch"]["env"].pop("CUDA_VISIBLE_DEVICES")
         fixture_task = self.root / "fixture-task.yaml"
         fixture_task.write_text(yaml.safe_dump(task))
         frozen = self.root / "fixture-frozen"
 
         def task_cli(action, expected=0):
             args = ["--frozen", str(frozen)] if action == "verify" else [
-                "--task", str(fixture_task), "--output", str(frozen), "--allow-fixture",
+                "--task", str(fixture_task), "--output", str(frozen),
             ]
-            result = subprocess.run([str(ROOT / "scripts/run.sh"), action, *args], cwd=ROOT,
+            result = subprocess.run([str(ROOT / "scripts/run.sh"), action, *args], cwd=ROOT, env=env,
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
             return result
 
         task_cli("preflight")
         result = json.loads(task_cli("prepare").stdout)
-        self.assertEqual(result["evidence_kind"], "local_fixture")
+        self.assertEqual(result["evidence_kind"], "official_base")
         self.assertFalse(result["formal_acceptance"])
         task_cli("verify")
         for repetition in ("run-001", "run-002"):

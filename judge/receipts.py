@@ -12,8 +12,7 @@ from typing import Iterator
 from task.runner import decode_json
 from task.schema import canonical, digest, fields, require
 
-from .bindings import FIXTURE, MAX_RAW_BYTES, TARGET, Run, file_info, raw_identity, read_bytes, subdir
-from .checks import MAX_TARGET_REPETITIONS, RAW_FILES
+from .bindings import MAX_RAW_BYTES, TARGET, Run, file_info, read_bytes, subdir
 from .model import FINAL, RECEIPT_VERSION, Attempt, Status, Verdict
 
 
@@ -62,10 +61,6 @@ class Slot:
     def receipt(self) -> Path:
         return self.directory / "receipt.json"
 
-    @property
-    def evidence(self) -> Path:
-        return self.directory / "raw"
-
 
 @dataclass(frozen=True)
 class Receipt:
@@ -81,38 +76,11 @@ class Receipt:
                 "attempt_id": self.attempt_id, "status": self.status.value}
 
 
-def keys(run: Run, check: str, *, allowed: bool = False) -> set[str]:
-    if run.mode == TARGET:
-        # TARGET raw evidence stays in its protected publication; the receipt
-        # binds the target-record digest through the run identity.
-        return set()
-    if check in (FINAL, "integrity"):
-        return set()
-    count = run.contract["comparison"]["target_repetitions"] if check == "numerics" else 1
-    if allowed:
-        count = min(count, MAX_TARGET_REPETITIONS)
-    require(count <= MAX_TARGET_REPETITIONS, "receipt exceeds fixture repetition limit")
-    return {f"run-{index:03d}/{name}" for index in range(1, count + 1)
-            for name in ("invocation.json", *RAW_FILES[check])}
-
-
 def binding(run: Run, check: str, slot: Slot) -> dict:
-    require(run.mode in (FIXTURE, TARGET), "unsupported execution mode")
+    require(run.mode == TARGET, "unsupported execution mode")
     return {"schema_version": RECEIPT_VERSION, **asdict(run.identity), "check_id": check,
-            **asdict(slot.attempt), "job_ids": [], "evidence_kind": run.mode,
-            "formal_acceptance": run.mode == TARGET and check == FINAL}
-
-
-def check_artifacts(run: Run, check: str, slot: Slot, status: Status, artifacts: dict) -> None:
-    require(isinstance(artifacts, dict) and artifacts.keys() <= keys(run, check, allowed=True),
-            "receipt contains unexpected artifact paths")
-    if status is Status.PASS:
-        require(artifacts.keys() == keys(run, check), "PASS receipt is missing required artifact hashes")
-    for path, expected in artifacts.items():
-        folder, name = path.split("/")
-        output = subdir(slot.directory, "raw", folder)
-        data = read_bytes(output / name, protected=True)
-        require(canonical(raw_identity(data)) == canonical(expected), f"receipt artifact digest changed: {path}")
+            **asdict(slot.attempt), "job_ids": [], "evidence_kind": TARGET,
+            "formal_acceptance": check == FINAL}
 
 
 def replay(run: Run, check: str, slot: Slot, *, checks: dict | None = None) -> Receipt | None:
@@ -132,26 +100,19 @@ def replay(run: Run, check: str, slot: Slot, *, checks: dict | None = None) -> R
     require(isinstance(body["reason"], str) and body["reason"] and len(body["reason"]) <= 2048,
             "invalid receipt reason")
     require(body["metrics"] is None or isinstance(body["metrics"], dict), "invalid receipt metrics")
-    check_artifacts(run, check, slot, status, body["artifacts"])
+    require(body["artifacts"] == {}, "receipt contains unexpected artifacts")
     return Receipt(slot.receipt, envelope["body_sha256"], status, body["reason"],
                    slot.attempt.attempt_id, body["formal_acceptance"])
 
 
-def publish(run: Run, check: str, slot: Slot, verdict: Verdict, artifacts: dict, *, checks: dict | None = None) -> Receipt:
+def publish(run: Run, check: str, slot: Slot, verdict: Verdict, *, checks: dict | None = None) -> Receipt:
     active(slot.attempt)
     require(not os.path.lexists(slot.receipt), "receipt already exists; refusing to replace it")
-    check_artifacts(run, check, slot, verdict.status, artifacts)
     body = {**binding(run, check, slot), "status": verdict.status.value, "reason": verdict.reason[:2048],
-            "metrics": verdict.metrics, "artifacts": artifacts, "checks": checks or {}}
+            "metrics": verdict.metrics, "artifacts": {}, "checks": checks or {}}
     sha = digest(body)
     payload = canonical({"body": body, "body_sha256": sha})
     require(len(payload) <= MAX_RAW_BYTES, "receipt exceeds the size limit")
-    for path in artifacts:
-        artifact = slot.evidence / path
-        sync(artifact)
-        sync(artifact.parent)
-    if os.path.lexists(slot.evidence):
-        sync(slot.evidence)
     for directory in slot.directory.parents:
         sync(directory)
         if directory == run.directory:
