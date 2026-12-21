@@ -7,7 +7,9 @@ No real GPU is required or exercised by this module.
 import hashlib
 import json
 import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,7 +19,7 @@ from task import TaskError
 from task.gpu_sandbox import AUXILIARY_DEVICES, GpuSandbox
 from task.preflight import fingerprint, sha256_file
 from task.target import ARTIFACTS, CHECKS, RECORD_VERSION, load_binding
-from tests.target_fixture import EXPECTED, TargetFixture, existing_test_gpu_mounts
+from tests.target_fixture import EXPECTED, TargetFixture, existing_test_gpu_mounts, portable_target_command
 
 
 def tree_hash(root: Path) -> str:
@@ -105,14 +107,32 @@ class TargetBindingTests(TargetFixture):
         with self.assertRaisesRegex(TaskError, "candidate fingerprint"):
             self.load()
 
-    def test_test_bubblewrap_override_binds_the_override_digest(self):
+    def test_cpu_test_environment_cannot_replace_gpu_sandbox(self):
         override = self.root / "override-bwrap"
         override.write_text("#!/bin/dash\nexit 0\n")
         override.chmod(0o755)
         with patch.dict(os.environ, {"MODELADAPTER_TEST_BWRAP": str(override)}):
             binding = self.load()
-        self.assertEqual(binding.sandbox.executable, override)
-        self.assertEqual(binding.sandbox.digest, sha256_file(override))
+        self.assertEqual(binding.sandbox.executable, self.bwrap)
+        self.assertEqual(binding.sandbox.digest, sha256_file(self.bwrap))
+
+    def test_unknown_or_unpinned_sandbox_cannot_run(self):
+        for protocol in ("none", "", None, "launcher-v2"):
+            self.change(lambda doc: doc["sandbox"].update(protocol=protocol))
+            with self.assertRaisesRegex(TaskError, "unsupported GPU sandbox protocol"):
+                self.load()
+        self.change(lambda doc: doc["sandbox"].update(protocol="launcher-v1", sha256="0" * 64))
+        with self.assertRaisesRegex(TaskError, "executable changed"):
+            self.load()
+
+    def test_operator_launcher_cannot_come_from_the_candidate(self):
+        exe = self.candidate / "launcher"
+        self.write_exec(exe, "#!/bin/sh\nexit 1\n")
+        self.change(lambda doc: doc["candidate"].update(sha256=fingerprint(self.candidate)))
+        self.change(lambda doc: doc["sandbox"].update(protocol="launcher-v1", path=str(exe),
+                                                      sha256=sha256_file(exe)))
+        with self.assertRaisesRegex(TaskError, "outside the candidate"):
+            self.load()
 
     def test_sandbox_command_mounts_only_the_selected_gpu_and_no_network(self):
         devices = self.root / "fake-dev"
@@ -184,6 +204,47 @@ class TargetBindingTests(TargetFixture):
 
 
 class TargetPublicationTests(TargetFixture):
+    def test_terminating_task_reaps_the_launcher_group(self):
+        self.prepare_freeze()
+        self.make_candidate()
+        marker = self.root / "launcher.pid"
+        launcher = self.sandbox_stub("operator")
+        self.write_exec(launcher, f'#!/bin/sh\necho $$ > "{marker}"\nexec /bin/sleep 15\n')
+        sandbox = dict(path=str(launcher), sha256=sha256_file(launcher), protocol="launcher-v1")
+        self.write_binding(self.make_collector(), launcher, sandbox=sandbox)
+        output = self.root / "target-evidence"
+        cmd = portable_target_command(
+            ["target", "--frozen", str(self.frozen), "--binding", str(self.binding),
+             "--output", str(output)], self.root / "portable-devices")
+        with subprocess.Popen(cmd, cwd=self.root, env=self.target_env, stderr=subprocess.PIPE) as task:
+            try:
+                deadline = time.monotonic() + 10
+                while not marker.exists() and task.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(marker.exists())
+                task.terminate()
+                _, error = task.communicate(timeout=5)
+                self.assertEqual(task.returncode, 2, error)
+                with self.assertRaises(ProcessLookupError):
+                    os.killpg(int(marker.read_text()), 0)
+                self.assertFalse(output.exists())
+            finally:
+                if task.poll() is None:
+                    task.kill()
+
+    def test_failed_operator_launcher_does_not_run_collector_or_publish(self):
+        self.prepare_freeze()
+        self.make_candidate()
+        marker = self.root / "must-not-run"
+        launcher = self.sandbox_stub("operator")
+        self.write_exec(launcher, "#!/bin/sh\nexit 19\n")
+        sandbox = dict(path=str(launcher), sha256=sha256_file(launcher), protocol="launcher-v1")
+        self.write_binding(self.make_collector(marker), launcher, sandbox=sandbox)
+        result = self.run_target(expected=2)
+        self.assertIn("collector exited 19", result.stderr)
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.root / "target-evidence").exists())
+
     def test_target_publishes_protected_record_and_runs_each_check_once(self):
         marker = self.root / "collector-ran"
         target = self.prepare_target(marker)

@@ -26,3 +26,15 @@ def runner_logs(root):
 
 def owner(root, run):
     return Clawo(read(root / "runs" / run / "binding.json"))
+
+
+def finished_run(root, run, pid=None):
+    """Clawo can update HOME after terminal state publication. Wait for its owner to exit."""
+    if pid is None:
+        pid = int((root / "runs" / run / "owner.pid").read_text())
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        state, _ = owner(root, run).state()
+        return state if state.get("state") in ("completed", "failed", "cancelled") else None
+    return None

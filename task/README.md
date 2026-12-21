@@ -16,18 +16,17 @@ The Task result itself has `formal_acceptance: false`; only the Judge can publis
 
 ## Discover idle GPUs
 
-Run from the repository root. With no cluster options the command observes local GPUs, respecting an existing `CUDA_VISIBLE_DEVICES` mask. For Kubernetes, supply a namespace and label selector in the operator's authorized context. Choose the actual GPU resource key if it differs from `nvidia.com/gpu`. The resource quantity must count devices.
+Select an authorized execution environment with your existing tools. Run the following commands from the repository root **inside that environment**. A remote client should execute the entire command there, including output redirection. Use paths and variables from that environment.
 
 ```sh
 python3 -m task.resources --gpus "$world_size"
-python3 -m task.resources --namespace "$namespace" --selector "$selector" \
-  --resource-key "$gpu_resource" --gpus "$world_size" \
+python3 -m task.resources --gpus "$world_size" \
   --peak-mib "$measured_peak_mib" --margin-mib "$margin_mib" > "$run/allocation.json"
 ```
 
-Use a measured per-device peak for a comparable workload plus headroom, or an explicit `--min-free-memory-mib`. Without a floor, `idle_only` reports idle devices with unknown capacity for the workload. Only `available` carries a usable floor. Keep the full discovery record when passing it to a binder. `validate_allocation` checks the ordered device and UUID lists, at least two observations, the per-device free-memory minima and the declared floor. If supplied, the measured peak plus margin must equal that floor. These checks cannot prove the worker is still idle. `unavailable` exits 2. A nonzero `probe_errors` count means some workers could not be evaluated.
+Discovery samples `nvidia-smi` and honors `CUDA_VISIBLE_DEVICES` with numeric indices or full GPU UUIDs. Each selected device must retain its index, UUID and capacity, have no compute processes, show zero utilization and meet the free memory floor in every sample. Devices are ranked by minimum observed free memory, then by index. To compare several workers, probe each separately using the operator's tools. Keep each result with its worker and bind on that same worker. Recheck after a worker change.
 
-Discovery checks each ready GPU container with `nvidia-smi` across multiple snapshots. Each selected device must keep the same identity, show zero utilization and no compute process, and meet the floor in every snapshot. The weakest selected device's minimum observed free memory determines the first sort key. All devices come from a single container. The output records where the devices were observed. No Pod name, namespace, or machine is preferred. Discovery neither schedules a job nor reserves devices. Bind on the selected worker and repeat discovery if its identity or capacity changes.
+Use a measured per-device peak for a comparable workload plus headroom, or an explicit `--min-free-memory-mib`. Without a floor, `idle_only` reports idle devices with unknown capacity for the workload. Only `available` carries a usable floor. Keep the full discovery record when passing it to a binder. `validate_allocation` checks the ordered device and UUID lists, at least two observations, the per-device free-memory minima and the declared floor. If supplied, the measured peak plus margin must equal that floor. These checks cannot prove the worker is still idle. `unavailable` exits 2. A nonzero `probe_errors` count indicates a failed observation. Discovery never schedules a job or reserves devices.
 
 ## Placement checks
 
@@ -195,10 +194,10 @@ Keep the freeze digest in trusted storage and protect the published directory be
 ## Formal GPU TARGET evidence
 
 `target` requires an existing freeze with `schema_version: "2"`, `evidence_kind: official_base`, and `budget.gpus > 0`.
-It verifies the freeze, the task binding, the candidate fingerprint, the collector digest, the bubblewrap digest, and the frozen `min_free_memory_mib`.
+It verifies the freeze, the task binding, the candidate fingerprint, the collector and isolation launcher digests, and the frozen `min_free_memory_mib`.
 The output must be a new absolute directory outside the candidate, the freeze, and the Judge root.
 
-The candidate binding is a JSON document with exactly these fields:
+This example uses a legacy Bubblewrap binding. The [operator launcher](#operator-launcher) adds one field inside `sandbox`.
 
 ```json
 {
@@ -231,12 +230,7 @@ Use the candidate ID from the Runtime record. Managed Workflow derives it from t
 The Task uses the smaller of the frozen wall limit and GPU seconds divided by allocated GPUs. The [Workflow bridge](../goal/workflow/README.md#formal-target-workflow) also supplies `MODELADAPTER_TARGET_DEADLINE` as an absolute Unix timestamp to shorten the window to the remaining allowance. The supervisor enforces that cutoff independently of Workflow polling. Standalone callers must account for previous allocations themselves.
 
 Before the collector runs, `task.runner.check_gpu_launch` writes `gpu-guard.json` and rejects busy, mismapped, or undersized GPUs.
-The collector runs in `task.gpu_sandbox.GpuSandbox` with every selected `/dev/nvidia<N>` and auxiliary NVIDIA control nodes.
-The snapshot, collector, contract, and assets are read-only; only the run output is writable. Networking, PID, IPC, and UTS namespaces are unshared. A fresh `/proc` is mounted for the unshared PID namespace.
-When the frozen TARGET Python is inside a virtualenv outside `/usr`, its lexical venv root is bound read-only; `PATH` includes `/usr/local/bin` for the host `torchrun`.
-The sandbox exposes `CUDA_VISIBLE_DEVICES` as the comma-separated selected allocation. It does not expose unselected GPU devices.
-`LD_LIBRARY_PATH` preserves any host entries and appends the verified CUDA/torch/UCC/UCX/OpenMPI locations.
-`MODELADAPTER_TEST_BWRAP` is a test-only override. Production bindings must name the actual protected bubblewrap executable and its digest.
+The operator supplies a protected isolation executable outside the candidate snapshot. Task verifies the executable and its digest at binding, before each invocation and again before publication. The GPU path ignores `MODELADAPTER_TEST_BWRAP`. Unknown protocols, launcher failures and missing evidence block publication. There is no automatic fallback.
 
 For each check and declared numeric repetition, the collector writes `functional/run-001/functional.json`, `data/run-001/{data.json,samples.json}`, or `numerics/run-00N/{effective.json,samples.json,metrics.jsonl}`.
 Each run also has `invocation.json`, `stdout.log`, and `stderr.log`.
@@ -244,6 +238,37 @@ The publisher records the invocation schema and hashes of every required artifac
 Published directories are mode `0500`; files are mode `0400`. Existing output is never overwritten.
 An unpublished failure retains its staging directory and `failure.json` for inspection.
 This command establishes the protected TARGET evidence path. The checked-in tests use fixtures and do not establish a real GPU result; formal acceptance requires a successful real run and the protected Judge Final Contract receipt.
+
+### Operator launcher
+
+Use this option only when the deployment already provides an independently reviewed isolation launcher. The operator controls this binding, the executable, its dependencies and its policy. The candidate must have no write access to them. The launcher runs on the selected worker regardless of how the user connected to it.
+
+```json
+{
+  "protocol": "launcher-v1",
+  "path": "/absolute/path/to/operator-launcher",
+  "sha256": "<sha256 of operator-launcher>"
+}
+```
+
+Task starts the pinned executable directly with the argument array below. The `--gpu` pair repeats in rank order and `--asset` repeats for each distinct absolute asset path.
+
+```text
+<launcher> --protocol launcher-v1
+  --python <frozen-target-python> --collector <pinned-collector>
+  --snapshot <candidate> --contract <frozen-task.yaml> --output-dir <attempt>
+  --gpu <index> <UUID> --asset <path>
+  --check-id <check> --attempt-id <id> --repetition <ordinal>
+```
+
+The working directory is the attempt output. Task supplies only `PATH`, `LANG`, `PYTHONDONTWRITEBYTECODE` and the bound `CUDA_VISIBLE_DEVICES`. The launcher sets up runtime libraries, the isolated identity and filesystem view. It runs the given Python with `-I -B`, the collector and its snapshot, output, contract and check arguments, translating paths into that view as needed. It must wait for all processes, propagate failure and stop on cancellation or parent death. The operator must handle abrupt loss of the worker, including forced termination that prevents Task cleanup. Task enforces the original deadline and checks for leftover processes in the launch group.
+
+Before enabling this protocol, verify that the candidate cannot read BASE results, Judge storage or credentials, write to inputs, access the network or open unallocated GPUs. Expose only the requested task file from the freeze. Keep writes within the attempt and private scratch. Reject a launch if any required protection is unavailable. Device visibility variables alone do not restrict device access. The executable digest identifies the launcher but cannot prove the OS enforced these restrictions.
+
+### Existing Bubblewrap bindings
+
+Omitting `protocol` preserves the original Bubblewrap arguments and record format. This path uses the selected NVIDIA device nodes, read-only inputs, private network, PID, IPC and UTS namespaces, and fresh `/proc` and `/dev/shm`. It mounts the Python environment read-only and extends the host library search path with CUDA and communication libraries. A failed preflight remains a failure.
+
 
 ## CPU fixtures
 

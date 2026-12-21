@@ -1,7 +1,7 @@
 """Execute a frozen BASE task on an explicit GPU allocation and publish TARGET evidence.
 
 The Task layer owns execution: it verifies the freeze and the owner-reviewed
-binding, takes the allocation guard snapshot, runs the collector in a bubblewrap
+binding, takes the allocation guard snapshot, runs the collector in a pinned
 sandbox and atomically publishes raw artifacts plus ``target-record.json``.
 The Judge owns interpretation and never launches a collector in this mode.
 """
@@ -119,10 +119,9 @@ def load_binding(path: Path, *, frozen: Path, contract: dict) -> TargetBinding:
     require(sha256_file(collector_path) == collector_sha256,
             "TARGET binding collector digest does not match the file")
 
-    sandbox_value = document["sandbox"]
-    fields(sandbox_value, "TARGET binding sandbox", ("path", "sha256"))
-    _sha256(sandbox_value["sha256"], "TARGET binding sandbox.sha256")
-    sandbox = GpuSandbox.bind(sandbox_value)
+    sandbox = GpuSandbox.bind(document["sandbox"])
+    require(not overlaps(sandbox.executable, candidate_path),
+            "TARGET sandbox must be outside the candidate snapshot")
     sandbox.verify()
 
     gpu = document["gpu"]
@@ -199,8 +198,8 @@ def _run_collector(binding: TargetBinding, contract: dict, frozen: Path, check: 
     argv = binding.sandbox.command(
         python, binding.collector, binding.candidate, frozen / "task.yaml", output,
         [Path(asset["path"]) for asset in contract["assets"].values()],
-        check_args, binding.gpu_indices)
-    outer = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
+        check_args, binding.gpu_indices, gpu_uuids=binding.gpu_uuids)
+    outer = binding.sandbox.launch_environment(binding.gpu_indices)
     remaining = deadline - time.monotonic()
     require(remaining > 0, "TARGET wall-time budget exhausted before collector launch")
     published_output = published / check / f"run-{ordinal:03d}"
@@ -208,7 +207,6 @@ def _run_collector(binding: TargetBinding, contract: dict, frozen: Path, check: 
                   "cwd": str(published_output),
                   "env": binding.sandbox.environment(binding.gpu_indices),
                   "timeout_seconds": remaining, "exit_code": None, "error": None}
-    process = None
     stdout = (output / "stdout.log").open("xb")
     stderr = (output / "stderr.log").open("xb")
     try:
@@ -223,6 +221,9 @@ def _run_collector(binding: TargetBinding, contract: dict, frozen: Path, check: 
         except subprocess.TimeoutExpired:
             _stop_group(process)
             invocation["error"] = f"TARGET collector timed out after {remaining:.3f}s"
+        except BaseException:
+            _stop_group(process)
+            raise
         else:
             try:
                 os.killpg(process.pid, 0)
@@ -366,6 +367,7 @@ def target(frozen_path: Path, binding_path: Path, output_path: Path) -> dict:
                 artifacts.update(raw)
                 invocations[check].update(invocation)
         require(time.monotonic() <= deadline, "TARGET exceeded time budget")
+        binding.sandbox.verify()
         record = {
             "schema_version": RECORD_VERSION,
             "task_id": contract["task_id"],
@@ -375,7 +377,7 @@ def target(frozen_path: Path, binding_path: Path, output_path: Path) -> dict:
             "candidate_id": binding.candidate_id,
             "candidate_fingerprint": binding.candidate_fingerprint,
             "collector": {"path": str(binding.collector), "sha256": binding.collector_sha256},
-            "sandbox": {"path": str(binding.sandbox.executable), "sha256": binding.sandbox.digest},
+            "sandbox": binding.sandbox.record(),
             "gpu": {"visible_devices": list(binding.gpu_indices),
                     "selected_uuids": list(binding.gpu_uuids),
                     "min_free_memory_mib": binding.min_free_memory_mib},

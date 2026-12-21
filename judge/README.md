@@ -45,12 +45,14 @@ With `cpu_sandbox`, bubblewrap launches the collector in a separate user, PID, m
 
 ## Protected TARGET evidence
 
+An explicit [operator launcher](../task/README.md#operator-launcher) is bound by protocol, path and digest. Judge cross-checks the recorded launcher and successful exit in each invocation. Deployment review is responsible for testing OS isolation. Legacy Bubblewrap records keep their original structure.
+
 `python -m task target` owns the GPU launch. The Judge must not invoke it. For `official_target`, `run.json.target` names the protected evidence directory and pins `target-record.json`. The Judge verifies:
 
 - the canonical evidence path is outside the Judge root, freeze, and candidate snapshot;
 - the record's task, freeze digest, contract digest, candidate ID, and candidate fingerprint;
 - the candidate snapshot fingerprint still equals the recorded fingerprint;
-- the collector and bubblewrap paths and digests, the visible GPU selector list and one UUID per selector, and the frozen memory floor;
+- the pinned collector and isolation launcher paths and digests, the visible GPU selector list and one UUID per selector, and the frozen memory floor;
 - `gpu-guard.json` has `status: idle`, matching selectors, an empty selected compute-app list, zero utilization, and sufficient free memory;
 - every required raw artifact and `invocation.json` hash and every protected file mode.
 

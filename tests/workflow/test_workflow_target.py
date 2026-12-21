@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from task.preflight import sha256_file
-from tests.workflow.fixtures.runner import owner, runner_env, runner_logs
+from tests.workflow.fixtures.runner import finished_run, runner_env, runner_logs
 from tests.cli_fixture import ROOT
 from tests.target_fixture import EXPECTED, TargetFixture
 from goal.workflow.io import save
@@ -127,14 +127,46 @@ class TargetWorkflowTests(TargetFixture):
         return json.loads(result.stdout)
 
     def terminal(self, run, *, timeout=30):
-        def finished():
-            state, _ = owner(self.protected, run).state()
-            return state if state.get("state") in ("completed", "failed", "cancelled") else None
-        return self.wait(finished, timeout=timeout)
+        return self.wait(lambda: finished_run(self.protected, run), timeout=timeout)
 
     @staticmethod
     def jsonl(path):
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_operator_launcher_preserves_binding_through_judge(self):
+        # CPU-only protocol fixture. It provides no isolation.
+        launcher = self.sandbox_stub("operator")
+        self.write_exec(launcher, f"""#!{sys.executable} -I
+import argparse, os
+parser = argparse.ArgumentParser()
+parser.add_argument("--protocol", required=True, choices=["launcher-v1"])
+parser.add_argument("--python", required=True)
+parser.add_argument("--collector", required=True)
+parser.add_argument("--asset", action="append", required=True)
+parser.add_argument("--gpu", action="append", nargs=2)
+args, collector = parser.parse_known_args()
+assert args.gpu == [["0","GPU-fixture-zero"], ["1","GPU-fixture-one"]]
+assert os.environ["CUDA_VISIBLE_DEVICES"] == "0,1"
+assert "MODELADAPTER_PYTHON" not in os.environ
+assert all(os.path.isfile(asset) for asset in args.asset)
+os.execv(args.python, [args.python, "-I", "-B", args.collector, *collector])
+""")
+        sandbox = dict(protocol="launcher-v1", path=str(launcher), sha256=sha256_file(launcher))
+        template = json.loads(self.template.read_text())
+        save(self.template, {**template, "sandbox": sandbox})
+        run = "operator"
+        self.run_cli("start", run)
+        self.terminal(run)
+        result = self.run_cli("status", run)
+        self.assertTrue(result["accepted"], result)
+        record = json.loads((self.protected / "runs" / run / "run.json").read_text())
+        evidence = Path(record["target"]["path"])
+        self.assertEqual(json.loads((evidence / "target-record.json").read_text())["sandbox"], sandbox)
+        for check in ("functional", "data", "numerics"):
+            invocation = json.loads((evidence / check / "run-001/invocation.json").read_text())
+            self.assertEqual(invocation["argv"][:3], [str(launcher), "--protocol", "launcher-v1"])
+            self.assertEqual(invocation["env"]["CUDA_VISIBLE_DEVICES"], "0,1")
+            self.assertNotIn("LD_LIBRARY_PATH", invocation["env"])
 
     def test_placement_repeat_keeps_target_unbound(self):
         run = "placement-repeat"
