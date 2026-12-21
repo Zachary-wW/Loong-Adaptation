@@ -23,9 +23,10 @@ class SampleContext:
 
 @dataclass(frozen=True)
 class SamplePlan:
-    """One ordered batch per optimizer step starting at zero."""
+    """One ordered batch per optimizer step, with the worker count when bound."""
 
     batches: tuple[tuple[str, ...], ...]
+    num_workers: int | None = None
 
     @property
     def sample_ids_by_rank(self) -> dict[str, list[str]]:
@@ -250,4 +251,4 @@ def collect_sample_plan(mixture, *, context: SampleContext, training_args, train
             batches.append(_batch_ids(batch, context.micro_batch_size, valid_frames))
     finally:
         iterator._shutdown_workers()
-    return SamplePlan(tuple(batches))
+    return SamplePlan(tuple(batches), num_workers=context.num_workers)

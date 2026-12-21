@@ -51,7 +51,7 @@ def bound_assets(contract):
     return paths, observed
 
 
-def sample_plan(contract):
+def sample_plan(contract, *, num_workers):
     train = contract["training"]
     for key, expected in (("world_size", 1), ("start_step", 0), ("gradient_accumulation_steps", 1),
                           ("step_unit", "global_optimizer_step")):
@@ -66,7 +66,8 @@ def sample_plan(contract):
             "invalid frozen rank 0 sample sequence")
     require({key for key, spec in contract["metrics"].items() if spec["required"]} == {"total_loss"},
             "native BASE requires total_loss as its only required metric")
-    return SamplePlan(tuple(tuple(ranks["0"][i:i + size]) for i in range(0, steps * size, size)))
+    batches = tuple(tuple(ranks["0"][i:i + size]) for i in range(0, steps * size, size))
+    return SamplePlan(batches, num_workers=num_workers)
 
 
 def replay_inputs(provenance, assets, roots):
@@ -244,10 +245,10 @@ def launch(output, contract):
     require(type(gpus) is int and gpus in (0, 1),
             "native BASE supports a single GPU or a zero-GPU fixture")
     require(os.environ.get("WORLD_SIZE", "1") == "1", "native BASE requires a single process")
-    plan = sample_plan(contract)
     provenance = read_json(assets["config"] / "provenance.json")
     root, entry, modality, flags = replay_inputs(provenance, assets, roots)
     approved = read_json(assets["config"] / "config.json")
+    plan = sample_plan(contract, num_workers=approved["training"]["dataloader_num_workers"])
     modality_json = read_json(assets["config"] / "modality.json")
     checkpoint = read_json(assets["checkpoint"] / "config.json")
     require(checkpoint.get("model_name", PROCESSOR) == PROCESSOR,

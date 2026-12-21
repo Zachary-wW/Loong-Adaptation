@@ -17,7 +17,7 @@ sample_context = window.sample_context
 
 操作者需要为原生 experiment 提供本次独占的新输出目录及清理路径。核对的是 Trainer 实际输出目录，包含原生按 experiment name 派生的子目录。入口可在 Trainer 构造前写配置和处理器文件。窗口在训练前拒绝已有 checkpoint、已有 `trainer_state.json`、显式恢复路径和非零训练进度。原生 `resume_from_checkpoint=True` 在查明没有 checkpoint 后按 fresh 传递 `None`。原生保存和收尾保持有效，包括训练后的最终模型保存。窗口不会清理输出。
 
-只有整个 `with` 正常退出后才能读取 `window.records`，其内容是完整的 `StepObservation` 元组。`window.training_args` 是本次原生 Trainer 的实际参数，`window.sample_context` 来自实际训练数据集和 Trainer。调用方还需将两者与批准输入核对。样本计划仅含有序 ID，不能单独证明数据集或其他配置的身份。
+只有整个 `with` 正常退出后才能读取 `window.records`，其内容是完整的 `StepObservation` 元组。`window.training_args` 是本次原生 Trainer 的实际参数，`window.sample_context` 来自实际训练数据集和 Trainer。窗口要求 `SamplePlan.num_workers`，在调用原生训练前核对 Trainer 参数，并再次核对实际 DataLoader 的 worker 数。手工构造计划时，从批准的采样配置填入该值。调用方还需将窗口返回的参数和上下文与其余批准输入核对。
 
 ## 全窗吞吐日志
 

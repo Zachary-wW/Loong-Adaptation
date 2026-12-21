@@ -49,6 +49,7 @@ class Training:
     skip_weight_loading: bool = False
     max_steps: int = 31
     experiment_name: str | None = None
+    dataloader_num_workers: int = 4
     transformers_cache_dir: str | None = None
     transformers_access_token: str | None = None
 
@@ -222,6 +223,7 @@ run(configure(tyro.cli(None)))
     def window(self, experiment, plan):
         self.assertIs(experiment, self.experiment)
         self.assertEqual(plan.batches, tuple(record.sample_ids for record in self.records))
+        self.assertEqual(plan.num_workers, 4)
         self.events.append("window")
         yield SimpleNamespace(records=self.records, training_args=self.args)
         self.events.append("window checked")

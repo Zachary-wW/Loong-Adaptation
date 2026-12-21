@@ -42,7 +42,7 @@ class _Window:
         return self._complete().sample_context
 
 
-def _sample_context(mixture, args):
+def _sample_context(mixture, args, num_workers):
     if len(mixture.datasets) != 1:
         raise ValueError("native window requires one training dataset")
     single, = mixture.datasets
@@ -51,7 +51,7 @@ def _sample_context(mixture, args):
         embodiment=single.embodiment_tag.value,
         seed=args.seed,
         micro_batch_size=args.per_device_train_batch_size,
-        num_workers=args.dataloader_num_workers,
+        num_workers=num_workers,
         shard_size=single.shard_size,
         episode_sampling_rate=single.episode_sampling_rate,
         num_shards_per_epoch=mixture.num_shards_per_epoch,
@@ -78,7 +78,7 @@ def _run_window(trainer, native_train, plan, resume_from_checkpoint, kwargs):
     steps = len(plan.batches)
     if type(args.max_steps) is not int or args.max_steps < steps:
         raise ValueError(f"native max_steps must be a positive integer at least {steps}; got {args.max_steps!r}")
-    context = _sample_context(trainer.train_dataset, args)
+    context = _sample_context(trainer.train_dataset, args, plan.num_workers)
     _check_context(trainer.train_dataset, context, args, args.train_batch_size,
                    trainer.multiprocessing_context)
     if any(len(batch) != context.micro_batch_size for batch in plan.batches):
@@ -169,6 +169,8 @@ def observe_native_window(experiment_module, plan: SamplePlan):
     """Install the recipe on the one Trainer built by experiment_module.run."""
     if not isinstance(plan, SamplePlan) or not plan.batches:
         raise ValueError("native window requires a nonempty recipe SamplePlan")
+    if plan.num_workers is None:
+        raise ValueError("native window requires the sample plan worker count")
     window = _Window()
     native_trainer = experiment_module.Gr00tTrainer
     constructions = calls = 0

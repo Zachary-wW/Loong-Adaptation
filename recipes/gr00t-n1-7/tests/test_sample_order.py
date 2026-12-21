@@ -163,6 +163,7 @@ class SampleOrderTests(unittest.TestCase):
 
     def test_plan_uses_native_loader_order_for_requested_steps(self):
         plan = self.plan(steps=3)
+        self.assertEqual(plan.num_workers, self.context.num_workers)
         self.assertEqual(plan.sample_ids_by_rank, {"0": [
             "episode:7:frame:0", "episode:7:frame:1",
             "episode:19:frame:5", "episode:19:frame:2",

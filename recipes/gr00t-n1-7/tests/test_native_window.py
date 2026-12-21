@@ -1,6 +1,7 @@
 """Exercise native window assembly through a synthetic experiment and Trainer."""
 
 from contextlib import redirect_stdout
+from dataclasses import replace
 from io import StringIO
 from itertools import islice, repeat
 import json
@@ -160,7 +161,7 @@ class NativeWindowTests(unittest.TestCase):
         self.plan = SamplePlan((
             ("episode:91:frame:2", "episode:8:frame:0"),
             ("episode:91:frame:2", "episode:8:frame:3"),
-        ))
+        ), num_workers=4)
         utilities = ModuleType("transformers.trainer_utils")
         utilities.get_last_checkpoint = get_last_checkpoint
         callbacks = ModuleType("transformers.trainer_callback")
@@ -250,6 +251,13 @@ class NativeWindowTests(unittest.TestCase):
                     self.assertIs(self.experiment.Gr00tTrainer, Variant)
                 self.assertEqual(self.experiment.trainer.calls, [])
 
+    def test_rejects_worker_count_drift_even_when_loader_matches_trainer(self):
+        self.args.dataloader_num_workers = 2
+        with self.assertRaisesRegex(ValueError, "dataloader_num_workers: expected 4, got 2"):
+            with observe_native_window(self.experiment, self.plan):
+                self.experiment.run(self.config)
+        self.assertEqual(self.experiment.trainer.calls, [])
+
     def test_rejects_native_context_drift_and_observed_zero_worker_loader(self):
         self.dataset.seed = 43
         with self.assertRaisesRegex(ValueError, "mixture.seed"):
@@ -275,7 +283,7 @@ class NativeWindowTests(unittest.TestCase):
         self.assertEqual(trainer.callback_handler.callbacks, [self.experiment.callback])
 
     def test_actual_later_batch_must_match_plan_and_restores_capture_on_error(self):
-        wrong = SamplePlan((self.plan.batches[0], tuple(reversed(self.plan.batches[1]))))
+        wrong = replace(self.plan, batches=(self.plan.batches[0], tuple(reversed(self.plan.batches[1]))))
         with self.assertRaisesRegex(ValueError, "step 1 sample position"):
             with observe_native_window(self.experiment, wrong) as window:
                 self.experiment.run(self.config)
@@ -348,7 +356,7 @@ class NativeWindowTests(unittest.TestCase):
 
     def test_requires_fixed_positive_integer_native_horizon_covering_the_window(self):
         for max_steps in (-1, 0, True, 3.5, "10000", None, 1):
-            plan = SamplePlan(self.plan.batches[:1]) if max_steps is True else self.plan
+            plan = replace(self.plan, batches=self.plan.batches[:1]) if max_steps is True else self.plan
             with self.subTest(max_steps=max_steps), patch.object(self.args, "max_steps", max_steps):
                 with self.assertRaisesRegex(ValueError, "max_steps"):
                     with observe_native_window(self.experiment, plan):
@@ -374,8 +382,8 @@ class NativeWindowTests(unittest.TestCase):
         mixture.__dict__.update(vars(self.dataset))
         self.config.dataset = mixture
         self.args.train_batch_size = self.args.per_device_train_batch_size = 32
-        plan = SamplePlan(tuple(tuple(sample for sample in batch for _ in range(16))
-                                for batch in self.plan.batches))
+        batches = tuple(tuple(sample for sample in batch for _ in range(16)) for batch in self.plan.batches)
+        plan = replace(self.plan, batches=batches)
         original_metrics = {
             "train_runtime": 2.0,
             "train_steps_per_second": 5000.0,
