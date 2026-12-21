@@ -597,7 +597,14 @@ with Path('/output/active').open('w') as stream:
         run = "cancel-running-target"
         directory = self.protected / "runs" / run
         self.run_cli("start", run)
-        ready = self.wait(lambda: next(directory.glob("receipts/*/functional/*/raw/run-001/ready"), None))
+
+        def ready_or_failed():
+            for path in directory.glob("receipts/*/functional/*/receipt.json"):
+                receipt = json.loads(path.read_text())["body"]
+                self.fail(f"functional check ended before cancellation: {receipt['status']}: {receipt['reason']}")
+            return next(directory.glob("receipts/*/functional/*/raw/run-001/ready"), None)
+
+        ready = self.wait(ready_or_failed)
         with ready.with_name("active").open() as stream:
             def released():
                 try:

@@ -34,7 +34,8 @@ from task.preflight import cuda_include_path, cuda_ptxas_path, fingerprint, over
 from task.resources import validate_allocation
 from task.schema import validate
 from framework_layout import placement_for
-from launch_fsdp2 import FSDP_SETTINGS
+from launch_fsdp2 import CPU_THREAD_ENV, FSDP_SETTINGS
+from native_roots import NATIVE_ROOT_NAMES, native_root_bindings
 from provenance import (MAX_BASE_RUNS, SAMPLE_PLAN_SCHEMA_VERSION, Window, output_path,
                         provenance, strict_json)
 
@@ -57,7 +58,7 @@ OWNER_KEYS = frozenset({
     "ckpt",
     "datasets",
 })
-RECIPE_BASE_NAMES = ("giga-brain-0", "giga-train", "giga-datasets", "giga-models")
+RECIPE_BASE_NAMES = NATIVE_ROOT_NAMES
 
 
 @dataclass(frozen=True)
@@ -385,6 +386,7 @@ def _stage_probe_package(
     config_bytes = json.dumps(config, sort_keys=True, indent=2).encode() + b"\n"
     config_name = "native_a2d.json"
     files = {"native_giga07.py": probe.read_bytes(), config_name: config_bytes,
+             "native_roots.py": Path(__file__).with_name("native_roots.py").read_bytes(),
              "provenance.py": Path(__file__).with_name("provenance.py").read_bytes(),
              FSDP2_LAUNCHER.name: FSDP2_LAUNCHER.read_bytes(), **evidence}
     for name in package_files:
@@ -752,6 +754,11 @@ def build_task(
     }
     for name in ("dataset", "tokenizer"):
         assets[name]["sha256"] = plan_inputs[name]["sha256"]
+    native_base_paths = [
+        {**plan_inputs[name], "version": source_revisions.get(name, "docker-stage-unversioned")}
+        for name in (*(path.name for path in sources.base_paths), "shims")
+    ]
+    assets.update(native_root_bindings(native_base_paths))
     # Keep the official native script separate from the collector.  The probe
     # receives exactly --config/--entrypoint/--output and invokes this script.
     entrypoint = by_name["giga-brain-0"] / "scripts/train.py"
@@ -761,10 +768,7 @@ def build_task(
         "model": "giga-brain0.7",
         "scope": "train",
         "evidence_kind": "official_base",
-        "base_paths": [
-            {**plan_inputs[name], "version": source_revisions.get(name, "docker-stage-unversioned")}
-            for name in (*(path.name for path in sources.base_paths), "shims")
-        ] + [
+        "base_paths": native_base_paths + [
             _binding(asset_bundle, "native-giga07-bound-assets"),
             _binding(stage_root, "bound-probe-root"),
         ],
@@ -794,6 +798,7 @@ def build_task(
                 "--output", "{output_dir}",
             ],
             "env": {
+                **CPU_THREAD_ENV,
                 "PATH": f"{base_python.parent}:/usr/bin:/bin:/usr/sbin",
                 "CPATH": str(cuda_include),
                 "TRITON_PTXAS_PATH": str(ptxas),

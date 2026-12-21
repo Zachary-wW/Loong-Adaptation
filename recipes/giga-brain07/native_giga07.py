@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from native_roots import bound_native_roots
 from provenance import SAMPLE_PLAN_SCHEMA_VERSION
 from task import SCHEMA_VERSION, TaskError
 from task.schema import canonical, require
@@ -226,6 +227,8 @@ def validate_config(config: Any, contract: dict[str, Any], config_path: str | Pa
     paths = _asset_paths(config)
     paths["config"] = str(Path(config_path).resolve())
     paths["probe"] = str(Path(__file__).resolve())
+    native_roots = bound_native_roots(contract)
+    paths.update({name: binding["path"] for name, binding in native_roots.items()})
     observed_assets: dict[str, dict[str, str]] = {}
     for name, binding in contract["assets"].items():
         if name == "approved_config":

@@ -31,7 +31,7 @@ python3 -B recipes/giga-brain07/framework_layout.py --target "$root/LoongForge"
 
 ```sh
 set -e
-for test_file in test_prepare_config.py test_giga07_sample_plan.py test_native_giga07.py test_stage_binding.py test_target_collector.py; do
+for test_file in test_prepare_config.py test_giga07_sample_plan.py test_native_giga07.py test_stage_binding.py test_target_collector.py test_split_target.py; do
   env -u BASH_ENV -u ENV CUDA_VISIBLE_DEVICES= PYTHONNOUSERSITE=1 \
     python3 -B -m unittest discover -s recipes/giga-brain07/tests -p "$test_file" -q
 done
@@ -76,7 +76,7 @@ printf 'RUN=%s\n' "$run"
 
 `owner-input.yaml` 需要十个基础字段，可选的 `extra_write_paths` 只填写本次获准修改的额外相对路径。绑定器保留落点和 WORK_LOG.md。涉及公共注册表、训练器或调度器的修改需提前明确写入范围。旧布局先检查注册文件和实际目录，主目录需精确到 `loongforge/embodied/model/giga_brain07`。
 
-在 LoongForge `66fbd523` 布局上，采集器按 `models/embodied/registry.py` 选择引擎，检查注册适配器、策略符号和原生采样器，通过 torchrun 调用 `loongforge/train.py`。CPU 检查不加载策略权重。候选仍需按下文输出逐 rank 训练观测，原版示例脚本不提供本仓库的验收证据。`scope: all` 是这份输入的约定，绑定器会生成 `scope: train` 的任务。[任务模板](task.template.yaml)展示生成结果的结构。
+在 LoongForge `66fbd523` 布局上，采集器按 `models/embodied/registry.py` 选择引擎，检查注册适配器、策略符号和原生采样器，通过 torchrun 调用 `loongforge/train.py`。Functional 在 CPU 上调用 Trainer 的实际模型构建器，并核对构建出的注册模型和策略。该构建需要足够的主机内存，旧 split 配置在构建时会加载 `model.pretrained`。候选仍需按下文输出逐 rank 训练观测，原版示例脚本不提供本仓库的验收证据。`scope: all` 是这份输入的约定，绑定器会生成 `scope: train` 的任务。[任务模板](task.template.yaml)展示生成结果的结构。
 
 接下来按 [BASE 绑定步骤](BASE.md#get-the-owner-inputs)运行采样和绑定命令，完成后回到下方预检。两个命令都会使用当前格式，无需指定版本。已有脚本仍可传 `--schema-version 2`。旧单步脚本需要补齐所有者输入、批准配置、步数和重复次数，并在新目录重新采样。
 
@@ -99,7 +99,36 @@ MODELADAPTER_PYTHON="$base_python" scripts/run.sh preflight \
 
 数值采集不再把冻结任务中的样本计划、训练参数或日志文本当作观测证据。[`target_collector.py`](target_collector.py) 的 `numerics` 检查会读取每个 rank 的运行时观测文件，严格核对 rank/world size、每一步消耗的样本 ID、生效训练参数、资产摘要和第 0 步到第 `steps - 1` 步的 optimizer 完成记录。任一步、任一 rank 缺失或漂移都会阻止 `samples.json`、`effective.json` 和 `metrics.jsonl` 发布；`train.log`、`metrics.jsonl` 或舍入后的 loss 日志不能作为回退来源。
 
-候选训练实现必须记录真实运行过程。可以使用 [`target_capture.py`](target_capture.py) 记录每个 rank 的运行时观测，并将它随候选实现一起提供；如果候选已有等价实现，则必须写出相同的字段和语义：
+TARGET 的 Functional 与 Data 检查在导入候选之前应用冻结的 `OMP_NUM_THREADS` 和 `MKL_NUM_THREADS`，并设置 PyTorch CPU intra-op 线程数。Numerics 把相同的变量传给训练启动进程，由 torchrun 或旧版 launcher 传给训练 rank。split 路径也将 OpenBLAS 和 NumExpr 线程数设为同一个冻结值，与 CLI 版本无关。线程数沿用 [BASE 原生启动器](launch_fsdp2.py) 的每进程 2 线程设置。
+
+升级时重新采样并绑定，待授权后用 Prepare 生成新冻结。用新路径打包采集器并将新 SHA-256 绑定到 TARGET。旧冻结继续使用其原有绑定和证据。缺少两项线程设置的旧冻结无法直接用于新版采集器。
+
+### Split Trainer
+
+由可信 Runtime 在准备 TARGET 绑定时从已审查的配方生成采集包。指定全新的输出文件，计算整个文件的 SHA-256，将路径和摘要填入 TARGET 绑定的 `collector`。如 Judge 运行记录要求文件名为 `collector.py`，可直接用该名称打包。Python 按文件内容加载 zipapp。
+
+```sh
+python3 -B recipes/giga-brain07/package_target_collector.py "$collector_path"
+shasum -a 256 "$collector_path"
+```
+
+Task 将这个文件只读挂载为 `/inputs/collector.py`。采集器用单节点 torchrun 和沙箱内的回环地址启动各 rank。每个 rank 从同一个包进入 [`split_target.py`](split_target.py)，执行候选快照中的 `loongforge/train.py`。启动前核对 GPU 掩码与 rank，Trainer 初始化后核对实际设备、加载器、AdamW 和调度器。受保护的采集包由 Runtime 管理。
+
+Split TARGET 采集器直接从冻结合同构造原生训练参数。单 rank 快照通过 `examples/giga_brain07/finetuning/native-a2d-cli-v1` 声明支持新版 A2D CLI 时，Functional 与 Data 使用 Trainer 的 CPU loader，Numerics 通过受保护的 rank 入口使用 `--pretrained-checkpoint` 加载绑定权重。训练停止步和 LR 调度跨度分别绑定。已有多 rank 合同继续使用原来的数据与权重参数。
+
+在 macOS 上可单独验证候选示例的 `--print-argv` 输出。以下 CPU 测试在禁用写入和网络的本机沙箱中运行该模式，将输出与采集器构造的参数逐项比较。
+
+```sh
+M01_CURRENT_CANDIDATE=/path/to/M01 python3 -B -m unittest discover -s recipes/giga-brain07/tests -p test_target_collector.py -q
+```
+
+采集器在 `_train_forward` 入口读取实际 batch 的样本 ID，在 `_backward_loss` 内读取同步那一批传给 `Tensor.backward` 的标量，并在原生 `optimizer.step` 成功返回后记录更新。梯度累积时按 forward 顺序收集全部微批的样本。采集器从实际 Trainer 和数据配置读取训练输入路径。BASE 使用的 `config`、`approved_config` 和 `probe` 单独按冻结挂载计算摘要。
+
+每个 rank 在原生入口成功退出且完成整个窗口后写一个 JSON 文件。Collector 等 torchrun 成功退出后核对全部 rank 的文件并发布采集产物。正式验收由独立 Judge 按冻结契约复核 Task 发布的受保护证据。候选快照和接入点由可信 Runtime 审查，因为采集助手和候选训练代码在同一个 rank 进程中运行。CPU 夹具覆盖打包、入口、观测和拒绝路径。CUDA、FSDP、真实训练数值及正式验收需另行验证。
+
+### 旧版 Launcher
+
+旧布局继续通过候选 launcher 启动。候选可在原生训练进程中调用 [`target_capture.py`](target_capture.py)，或提供写出相同字段和语义的实现。
 
 - `training` 是 Launcher/Trainer 实际解析并生效的训练参数，不能从冻结任务直接复制。除 `sample_ids_by_rank` 外的键必须与契约中的 `training` 完全一致，包括 seed、精度、micro batch、梯度累积、world size、optimizer、scheduler、步窗口和 step unit。
 - `assets` 覆盖契约中的每个资产键，值为实际使用的绝对路径及 SHA-256，或由助手计算文件/目录指纹。路径和摘要必须与冻结资产一致。
@@ -141,3 +170,11 @@ Docker 同步树 `4a96eec82077019d4e4791abd738392622e33a99` 上，原生参考�
 - 同一训练口径下，每个必选 `(step, rank)` 的未舍入 `total_loss` 要满足 `abs(target_total_loss - base_total_loss) < 0.01`。等于 `0.01` 不通过。BASE 与 TARGET 都必须覆盖契约中的全部 step 和 rank，重复行或缺失行均不通过。`metrics.jsonl` 的每行使用 `{"step": ..., "rank": ..., "metrics": {"total_loss": ...}}`。LR 和梯度范数只用于排障，不要求逐位相同或重复 BASE。
 - 经授权后才真跑。用实际训练环境完成 CUDA 工具链预检，并保存每次启动前的 GPU UUID、显存、利用率、计算进程及作业记录。非零已用显存不单独阻塞，仍检查可用显存和计算占用。`allocated_gpu_hours` 是 GPU 数乘进程墙钟时间，不是 GPU 忙碌时间。
 - 正例发布后先运行 `verify`。在隔离任务和产物副本上修改一项实际绑定的输入，核对 `verify` 退出 `2` 并报告 `immutable input changed`。不要改共享资产或正例目录；需要额外训练时先核对批准的预算。保留本次冻结与负例检查的独立日志。
+
+The split TARGET collector imports the native model, dataset, loss, and
+trainer dependencies from four explicit recipe assets. Fresh contracts bind
+`native-giga-models`, `native-giga-datasets`, `native-giga-brain-0`, and
+`native-giga-train` to the same paths and fingerprints as their BASE sources.
+Run the packaged collector with `python -IB` and mount those assets read-only.
+The `native-a2d-cli-v1` launcher and collector support one rank. A contract
+requesting multiple ranks for that candidate fails before worker launch.

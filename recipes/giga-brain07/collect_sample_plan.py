@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import os
 
+from launch_fsdp2 import CPU_THREAD_ENV
+
 # These assignments must precede imports of torch, accelerate, giga_train,
 # gigabrain07, or any transform/dataset code.  Force CPU even when the caller
 # inherited a CUDA-capable environment.
+os.environ.update(CPU_THREAD_ENV)
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ["ACCELERATE_USE_CPU"] = "true"
 os.environ["ACCELERATE_MIXED_PRECISION"] = "no"

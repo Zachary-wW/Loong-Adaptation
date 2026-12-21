@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collect formal TARGET evidence for the frozen GigaBrain 0.7 A2D task.
 
-The Task wrapper runs this file inside its bubblewrap sandbox on the bound GPU allocation:
+Task runs this file on the bound GPU allocation. Example paths for Bubblewrap:
 
     python -I -B /inputs/collector.py \
         --snapshot /inputs/snapshot \
@@ -10,9 +10,9 @@ The Task wrapper runs this file inside its bubblewrap sandbox on the bound GPU a
         --check-id functional|data|numerics \
         --attempt-id ID --repetition N
 
-This collector is deliberately self-contained.  At module scope it imports
-only the standard library; the candidate's LoongForge/torch modules are
-imported lazily inside the individual checks.  It never imports ``task``,
+The split Trainer collector is packaged as a zipapp for Task's single-file
+mount. At module scope this collector imports only the standard library.
+It imports the candidate's LoongForge/torch modules inside the checks.  It never imports ``task``,
 ``judge`` or Loong-Adaptation packages, and it writes only the artifacts owned by
 the collector (the Task wrapper writes ``invocation.json`` itself).
 """
@@ -20,6 +20,7 @@ the collector (the Task wrapper writes ``invocation.json`` itself).
 from __future__ import annotations
 
 import argparse
+import ast
 import copy
 import json
 import math
@@ -33,6 +34,9 @@ import traceback
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from zipimport import zipimporter
+
+from native_roots import NATIVE_ROOT_ASSETS, bound_native_roots
 
 # ---------------------------------------------------------------------------
 # Import-time environment isolation
@@ -49,6 +53,12 @@ os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 os.environ.setdefault("NO_ALBUMENTATIONS_UPDATE", "1")
 
 REGISTRY_KEY = "giga_brain07"
+NATIVE_A2D_CAPABILITY = Path("examples/giga_brain07/finetuning/native-a2d-cli-v1")
+NATIVE_A2D_OVERRIDES = (
+    "data.enable_image_aug=false",
+    "model.enable_next_token_prediction=true",
+    "model.llm_loss_weight=0.0",
+)
 
 FUNCTIONAL_EXPECTED = {
     "registry": "GigaBrain07Policy",
@@ -84,6 +94,8 @@ SAMPLE_ID_RE = re.compile(r"^episode:-?\d+:frame:-?\d+$")
 
 TARGET_OBSERVATION_ENV = "MODELADAPTER_TARGET_OBSERVATION_DIR"
 TARGET_OBSERVATION_DIRNAME = "target-observations"
+SPLIT_REFERENCE_ASSETS_ENV = "MODELADAPTER_GIGA07_REFERENCE_ASSETS"
+SPLIT_REFERENCE_ASSETS = frozenset({"approved_config", "config", "probe"}) | NATIVE_ROOT_ASSETS
 
 ACTION_HORIZON = 50
 ACTION_DIM = 32
@@ -228,6 +240,19 @@ def _asset_paths(contract: dict[str, Any]) -> dict[str, Path]:
     return paths
 
 
+def _native_import_paths(contract: dict[str, Any]) -> list[str]:
+    from target_capture import _fingerprint
+
+    paths = []
+    for name, binding in bound_native_roots(contract).items():
+        path = Path(binding["path"])
+        if (not path.is_absolute() or path.resolve() != path or not path.is_dir()
+                or _fingerprint(path) != binding["sha256"]):
+            raise CollectorError(f"invalid native source binding for {name}: {path}")
+        paths.append(str(path))
+    return paths
+
+
 def _sample_ids(contract: dict[str, Any]) -> dict[str, list[str]]:
     training = _training(contract)
     raw = _mapping(training.get("sample_ids_by_rank"), "training.sample_ids_by_rank")
@@ -311,6 +336,18 @@ def _schedule(contract: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _cpu_thread_environment(contract: dict[str, Any]) -> dict[str, str]:
+    launch = _mapping(contract.get("base_launch"), "base_launch")
+    env = _mapping(launch.get("env"), "base_launch.env")
+    threads = env.get("OMP_NUM_THREADS")
+    if (not isinstance(threads, str) or not re.fullmatch(r"[1-9][0-9]*", threads)
+            or env.get("MKL_NUM_THREADS") != threads):
+        raise CollectorError(
+            "base_launch.env must bind matching positive OMP_NUM_THREADS and MKL_NUM_THREADS"
+        )
+    return {"OMP_NUM_THREADS": threads, "MKL_NUM_THREADS": threads}
+
+
 def _validate_contract(contract: dict[str, Any]) -> None:
     _assets(contract)
     _asset_paths(contract)
@@ -375,7 +412,7 @@ def _split_layout(snapshot: Path) -> bool:
     return (snapshot / "loongforge/models/embodied/registry.py").is_file()
 
 
-def _bootstrap(snapshot: Path) -> dict[str, Any]:
+def _bootstrap(snapshot: Path, thread_env: dict[str, str]) -> dict[str, Any]:
     snapshot = snapshot.resolve()
     if not snapshot.is_dir():
         raise CollectorError(f"snapshot directory does not exist: {snapshot}")
@@ -389,6 +426,11 @@ def _bootstrap(snapshot: Path) -> dict[str, Any]:
                 f"{existing_file}"
             )
 
+    os.environ.update(thread_env)
+    import torch
+
+    torch.set_num_threads(int(thread_env["OMP_NUM_THREADS"]))
+
     sys.path.insert(0, str(snapshot))
     import loongforge
 
@@ -398,12 +440,7 @@ def _bootstrap(snapshot: Path) -> dict[str, Any]:
             f"loongforge resolved outside the snapshot: {source} (snapshot {snapshot})"
         )
 
-    import torch
-
-    torch.set_num_threads(8)
-
     if _split_layout(snapshot):
-        from loongforge.data.embodied.dataloader import build_dataloader
         from loongforge.engines.torch.distributed import DistributedContext
         from loongforge.engines.torch.utils.runtime import set_seed
         from loongforge.models.catalog import get_model_spec
@@ -412,7 +449,6 @@ def _bootstrap(snapshot: Path) -> dict[str, Any]:
 
         return {
             "torch": torch,
-            "build_dataloader": build_dataloader,
             "MODEL_REGISTRY": MODEL_REGISTRY,
             "auto_import": _auto_import_model_modules,
             "get_model_spec": get_model_spec,
@@ -444,10 +480,13 @@ def _bootstrap(snapshot: Path) -> dict[str, Any]:
     }
 
 
-def _checkpoint_args(contract: dict[str, Any], split_layout: bool) -> list[str]:
-    prefix = ("" if split_layout else "model.") + "paligemma_with_expert.layers."
+def _checkpoint_args(
+    contract: dict[str, Any], split_layout: bool, *, native_a2d: bool = False
+) -> list[str]:
+    prefix = ("policy." if native_a2d else "" if split_layout else "model.") + "paligemma_with_expert.layers."
     if "approved_config" not in contract["assets"]:
-        return ["--activation-checkpoint-module-patterns", prefix + "*"]
+        patterns = ",".join(prefix + str(i) for i in range(26)) if native_a2d else prefix + "*"
+        return ["--activation-checkpoint-module-patterns", patterns]
     config = json.loads(Path(contract["assets"]["approved_config"]["path"]).read_text())
     train = config["train"]
     if not train.get("activation_checkpointing", False):
@@ -462,15 +501,15 @@ def _checkpoint_args(contract: dict[str, Any], split_layout: bool) -> list[str]:
 
 
 def _native_arguments(
-    contract: dict[str, Any], output_dir: Path, *, split_layout: bool = False, steps: int = 1
+    contract: dict[str, Any], output_dir: Path, *, split_layout: bool = False, steps: int = 1,
+    lr_decay_style: str = "giga_warmup_cosine", data_path_field: str = "data_path",
+    fresh_checkpoint_flag: bool = False, native_a2d: bool = False,
 ) -> list[str]:
     """Native LoongForge CLI for the frozen contract.
 
-    This mirrors the audited check_port probe and the candidate launcher:
-    model/dataset semantics come from --model-name giga_brain07, while the
-    frozen optimizer/scheduler/assets are mapped onto native flags and
-    Hydra-style dotlist overrides.  The loader probes use one optimizer step
-    (the number is irrelevant to constructing the trainer/dataloader).
+    The model and dataset are selected by --model-name giga_brain07. The
+    collector maps the frozen optimizer, scheduler and assets onto native
+    flags and Hydra-style dotlist overrides.
     """
 
     training = _training(contract)
@@ -487,7 +526,16 @@ def _native_arguments(
     seed = _integer(training.get("seed"), "training.seed", minimum=0)
 
     output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    data_runtime = []
+    if data_path_field == "data_path":
+        if split_layout:
+            data_runtime.extend(("data.num_workers=0", "data.enable_image_aug=false"))
+        data_runtime.append(f"data.batch_size_per_gpu={micro_batch}")
+    elif split_layout and data_path_field == "dataset_path":
+        # The split schema reads batch size and workers from TrainingArgs.
+        data_runtime.append("data.enable_image_aug=false")
+    else:
+        raise CollectorError("unsupported native dataset config path field")
 
     return [
         "--model-name",
@@ -526,7 +574,7 @@ def _native_arguments(
         "--min-lr",
         repr(knobs["min_lr"]),
         "--lr-decay-style",
-        "giga_warmup_cosine",
+        lr_decay_style,
         "--lr-warmup-iters",
         str(knobs["warmup"]),
         "--lr-decay-iters",
@@ -547,34 +595,102 @@ def _native_arguments(
         "1",
         "--wandb-mode",
         "disabled",
-        *_checkpoint_args(contract, split_layout),
+        *_checkpoint_args(contract, split_layout, native_a2d=native_a2d),
         "--fsdp-wrap-modules",
         "SiglipEncoderLayer,Gemma2DecoderLayerWithExpert",
         "--fsdp-min-param-num",
         "1000000",
-        f"data.data_path={assets['dataset']}",
-        f"data.norm_stats_path={assets['norm_stats']}",
-        f"data.tokenizer_model_path={assets['tokenizer']}",
-        f"data.fast_tokenizer_path={assets['fast_tokenizer']}",
-        *(["data.num_workers=0", "data.enable_image_aug=false"] if split_layout else []),
-        f"data.batch_size_per_gpu={micro_batch}",
-        f"model.pretrained={assets['checkpoint']}",
+        *(
+            [
+                "--fsdp-original-param-dtype", "float32",
+                "--fsdp-unshard-param-dtype", "float32",
+                "--fsdp-reduce-dtype", "fp32",
+                "--no-fsdp-cast-forward-inputs",
+                "--lerobotdataset-version", "v3.0",
+                "--video-backend", "torchcodec",
+                "--pretrained-checkpoint", str(assets["checkpoint"]),
+                f"data.norm_stats_path={assets['norm_stats']}",
+                f"data.fast_tokenizer_path={assets['fast_tokenizer']}",
+                *NATIVE_A2D_OVERRIDES,
+            ] if native_a2d else [
+                f"data.{data_path_field}={assets['dataset']}",
+                f"data.norm_stats_path={assets['norm_stats']}",
+                f"data.tokenizer_model_path={assets['tokenizer']}",
+                f"data.fast_tokenizer_path={assets['fast_tokenizer']}",
+                *data_runtime,
+                *(["--pretrained-checkpoint", str(assets["checkpoint"])] if fresh_checkpoint_flag
+                  else [f"model.pretrained={assets['checkpoint']}"]),
+            ]
+        ),
     ]
 
 
+def _uses_native_a2d(contract: dict[str, Any], snapshot: Path) -> bool:
+    # Both the dataset module and launcher predate the typed CLI bindings.
+    marker = snapshot.resolve() / NATIVE_A2D_CAPABILITY
+    enabled = marker.is_file() and marker.resolve() == marker and _split_layout(snapshot)
+    if enabled and _training(contract)["world_size"] != 1:
+        raise CollectorError("native A2D CLI v1 supports exactly one rank")
+    return enabled
+
+
+def _frozen_typed_a2d(snapshot: Path) -> bool:
+    # The frozen pre-marker candidate provides typed paths without CLI bindings.
+    schema = snapshot / "loongforge/data/embodied/giga_brain07/data_configuration_giga_brain07.py"
+    if not schema.is_file():
+        return False
+    return any(
+        isinstance(node, ast.ClassDef) and node.name == "GigaBrain07DataConfig"
+        and any(isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name)
+                and field.target.id == "dataset_path" for field in node.body)
+        for node in ast.parse(schema.read_bytes(), filename=str(schema)).body
+    )
+
+
+def _split_launch_options(contract: dict[str, Any], snapshot: Path) -> dict[str, Any]:
+    if _uses_native_a2d(contract, snapshot):
+        return {"native_a2d": True}
+    if _frozen_typed_a2d(snapshot):
+        return {"native_a2d": True, "lr_decay_style": "warmup_cosine"}
+    return {}
+
+
+def _split_native_arguments(
+    contract: dict[str, Any], output: Path, options: dict[str, Any],
+) -> list[str]:
+    arguments = _native_arguments(contract, output, split_layout=True, **options)
+    if options.get("native_a2d") and options.get("lr_decay_style") == "warmup_cosine":
+        assets = _asset_paths(contract)
+        arguments.extend((f"data.dataset_path={assets['dataset']}",
+                          f"data.tokenizer_model_path={assets['tokenizer']}"))
+    return arguments
+
+
+def _split_thread_environment(contract: dict[str, Any]) -> dict[str, str]:
+    env = _cpu_thread_environment(contract)
+    return {**env, "OPENBLAS_NUM_THREADS": env["OMP_NUM_THREADS"],
+            "NUMEXPR_NUM_THREADS": env["OMP_NUM_THREADS"]}
+
+
 def _native_context(
-    contract: dict[str, Any], snapshot: Path, work_dir: Path
+    contract: dict[str, Any], snapshot: Path, work_dir: Path, **native_options: Any
 ) -> _NativeContext:
-    modules = _bootstrap(snapshot)
+    split = _split_layout(snapshot)
+    options = _split_launch_options(contract, snapshot) if split else {}
+    thread_env = _split_thread_environment(contract) if split else _cpu_thread_environment(contract)
+    if split:
+        sys.path[:0] = [path for path in _native_import_paths(contract) if path not in sys.path]
+        if options:
+            options["steps"] = _training(contract)["steps"]
+        arguments = _split_native_arguments(contract, work_dir, {**options, **native_options})
+    else:
+        arguments = _native_arguments(contract, work_dir, **native_options)
+    modules = _bootstrap(snapshot, thread_env)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    split = _split_layout(snapshot)
     previous = sys.argv
     try:
-        sys.argv = [
-            "loongforge.train" if split else "loongforge.embodied.train",
-            *_native_arguments(contract, work_dir, split_layout=split),
-        ]
+        sys.argv = ["loongforge.train" if split else "loongforge.embodied.train", *arguments]
         if split:
             # The engine builder parses argv itself and loads its registered trainers.
             engine = modules["get_model_spec"](REGISTRY_KEY).engine
@@ -597,12 +713,22 @@ def _native_context(
             f"model package: {registered.__module__}"
         )
 
-    if not split:
+    if split:
+        # The split trainer constructs these during _setup in a training run.
+        # Initialize its native data path on CPU without loading the model.
+        if trainer.ctx is None:
+            trainer.ctx = modules["DistributedContext"]()
+            trainer.ctx.init()
+            modules["set_seed"](args.seed, args.set_seed_by_rank)
+        if "vla" not in trainer.dataloaders:
+            trainer.dataloaders = trainer._build_dataloaders()
+        ctx, loader = trainer.ctx, trainer.dataloaders["vla"]
+    else:
         trainer = modules["build_model_trainer"](args, model_cfg, data_cfg)
-    ctx = modules["DistributedContext"]()
-    ctx.init()
-    modules["set_seed"](args.seed, False)
-    loader = modules["build_dataloader"](model_cfg, data_cfg, args, ctx)
+        ctx = modules["DistributedContext"]()
+        ctx.init()
+        modules["set_seed"](args.seed, False)
+        loader = modules["build_dataloader"](model_cfg, data_cfg, args, ctx)
 
     if args.num_workers != 0:
         raise CollectorError(f"dataloader num_workers must be 0, got {args.num_workers}")
@@ -631,8 +757,56 @@ def _native_context(
 # ---------------------------------------------------------------------------
 
 
-def _functional(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
-    context = _native_context(contract, snapshot, output / "work" / "functional")
+def _split_model_identity(contract: dict[str, Any], snapshot: Path, context: _NativeContext) -> str:
+    package = snapshot.resolve() / "loongforge/models/embodied" / REGISTRY_KEY
+    adapter = context.registry
+    module = sys.modules.get(adapter.__module__)
+    source = getattr(module, "__file__", None)
+    adapter_path = Path(source).resolve() if source else None
+    if (not isinstance(adapter, type) or not issubclass(adapter, context.torch.nn.Module)
+            or adapter_path is None or not adapter_path.is_file()
+            or not adapter_path.is_relative_to(package)):
+        raise CollectorError("registered split TARGET adapter is outside the candidate model package")
+
+    # This is the same builder called by the native Trainer before wrapping.
+    model = context.trainer._build_model()
+    if type(model) is not adapter:
+        raise CollectorError("split TARGET Trainer did not build the registered adapter")
+    instance = getattr(model, "policy", model)
+    if not isinstance(instance, context.torch.nn.Module):
+        raise CollectorError("split TARGET adapter did not build a torch policy")
+    policy = type(instance)
+    resolve_policy = getattr(module, "_import_native_policy", None)
+    expected = resolve_policy() if callable(resolve_policy) else getattr(module, "GigaBrain07Policy", None)
+    if policy is not expected:
+        raise CollectorError("split TARGET adapter built a different policy from its declared class")
+
+    policy_module = sys.modules.get(policy.__module__)
+    source = getattr(policy_module, "__file__", None)
+    if not source:
+        raise CollectorError("split TARGET policy has no verifiable module source")
+    path = Path(source).resolve()
+    if not callable(resolve_policy) and path.is_file() and path.is_relative_to(package):
+        return policy.__name__
+
+    native_module = "giga_models.models.vla.giga_brain_0.modeling_giga_brain_0"
+    if (policy.__module__ != native_module
+            or getattr(policy_module, "GigaBrain07Policy", None) is not policy):
+        raise CollectorError("split TARGET adapter did not resolve the native GigaBrain policy")
+    relative = Path(*native_module.split(".")).with_suffix(".py")
+    for binding in contract.get("base_paths", []):
+        root = Path(binding["path"]).resolve()
+        if root / relative == path:
+            from target_capture import _fingerprint
+
+            if _fingerprint(root) != binding["sha256"]:
+                raise CollectorError("native split TARGET policy source fingerprint differs from the contract")
+            return policy.__name__
+    raise CollectorError("native split TARGET policy source is outside the bound BASE paths")
+
+
+def _functional(contract: dict[str, Any], snapshot: Path, output: Path, **native_options: Any) -> _NativeContext:
+    context = _native_context(contract, snapshot, output / "work" / "functional", **native_options)
     observed = {
         "registry": context.registry.__name__,
         "schema": type(context.model_cfg).__name__,
@@ -642,16 +816,16 @@ def _functional(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
     }
     expected = FUNCTIONAL_EXPECTED
     if context.split_layout:
-        # Check the actual adapter and its policy symbol without loading weights.
-        module = sys.modules[context.registry.__module__]
-        observed["model"] = module.GigaBrain07Policy.__name__
-        expected = {**expected, "registry": "GigaBrain07Registered"}
+        observed["model"] = _split_model_identity(contract, snapshot, context)
+        # Judge still compares these observed class names to its run-bound expectations.
+        expected = {key: name for key, name in expected.items() if key not in ("registry", "model")}
     _require_observed(observed, expected, "functional")
     _write_json(output / "functional.json", observed)
     print(
         "functional evidence: " + json.dumps(observed, sort_keys=True),
         flush=True,
     )
+    return context
 
 
 def _values(value: Any) -> list[Any]:
@@ -698,7 +872,7 @@ def _sample_from_batch(
     ]
 
 
-def _data(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
+def _data(contract: dict[str, Any], snapshot: Path, output: Path, **native_options: Any) -> None:
     training = _training(contract)
     samples = _sample_ids(contract)
     world_size = _integer(training.get("world_size"), "training.world_size", minimum=1)
@@ -706,10 +880,27 @@ def _data(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
         training.get("micro_batch_size"), "training.micro_batch_size", minimum=1
     )
     seed = _integer(training.get("seed"), "training.seed", minimum=0)
-    context = _native_context(contract, snapshot, output / "work" / "data")
+    context = _native_context(contract, snapshot, output / "work" / "data", **native_options)
+
+    expected_shape = (micro_batch, ACTION_HORIZON, ACTION_DIM)
+    if getattr(context, "split_layout", False) and world_size == 1:
+        # Observe the real builder's sampler, transform and collator together.
+        from split_target import _batch_mapping
+
+        iterator = iter(context.loader)
+        rank_samples = []
+        for _ in range(training["steps"] * training["gradient_accumulation_steps"]):
+            try:
+                batch = next(iterator)
+            except StopIteration as exc:
+                raise CollectorError("rank 0 dataloader ended before the frozen sample window") from exc
+            rank_samples.extend(_sample_from_batch(_batch_mapping(batch), context.torch, expected_shape))
+        if rank_samples != samples["0"]:
+            raise CollectorError("rank 0 dataloader samples do not match the frozen sample order")
+        _publish_data(context, output, {"0": rank_samples})
+        return
 
     observed: dict[str, list[str]] = {}
-    expected_shape = (micro_batch, ACTION_HORIZON, ACTION_DIM)
     # DistributedContext initializes a single-replica loader on CPU. Construct
     # each native sampler shard explicitly so every rank in the frozen plan is
     # observed, not inferred from rank 0.
@@ -773,6 +964,10 @@ def _data(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
             )
         observed[str(rank)] = rank_observed
 
+    _publish_data(context, output, observed)
+
+
+def _publish_data(context: _NativeContext, output: Path, observed: dict[str, list[str]]) -> None:
     payload = {
         "builder": type(context.data_cfg).__name__,
         "sampler": type(context.loader.sampler).__name__,
@@ -838,7 +1033,10 @@ def _training_environment(
             f"GPU allocation has {len(devices)} devices for world_size {world_size}"
         )
 
+    split = _split_layout(snapshot)
+    thread_env = _split_thread_environment(contract) if split else _cpu_thread_environment(contract)
     env = {
+        **thread_env,
         # Triton's CUDA backend shells out to ptxas at JIT time.  Keep the
         # standard CUDA/NVIDIA tool locations on PATH so the training child can
         # find it; /usr/local/nvidia/bin is harmless when absent.
@@ -883,6 +1081,19 @@ def _training_environment(
         "DATA_PATH": str(assets["dataset"]),
         "NORM_STATS_PATH": str(assets["norm_stats"]),
     }
+    if split:
+        allocator = contract.get("base_launch", {}).get("env", {}).get("PYTORCH_CUDA_ALLOC_CONF")
+        if allocator is not None:
+            if allocator != "expandable_segments:True":
+                raise CollectorError("unsupported frozen GigaBrain CUDA allocator")
+            env["PYTORCH_CUDA_ALLOC_CONF"] = allocator
+        # These are BASE reference artifacts, separate from the assets resolved
+        # by the live TARGET model and data builders. The rank hashes the mounts.
+        _native_import_paths(contract)
+        env[SPLIT_REFERENCE_ASSETS_ENV] = json.dumps({
+            key: entry["path"] for key, entry in _assets(contract).items()
+            if key in SPLIT_REFERENCE_ASSETS
+        }, sort_keys=True)
     for env_key, binary in TRITON_TOOL_ENV.items():
         tool = _find_tool(binary, env_key)
         if tool is not None:
@@ -1326,16 +1537,30 @@ def _training_command(
     contract: dict[str, Any], snapshot: Path, output: Path, devices: list[str]
 ) -> list[str]:
     if _split_layout(snapshot):
-        # The upstream sweep shell hardcodes optimizer settings and seed. Use
-        # the same native engine entry with the frozen arguments instead.
         entry = snapshot.resolve() / "loongforge/train.py"
-        if not entry.is_file():
-            raise CollectorError(f"candidate training entry does not exist: {entry}")
+        if not entry.is_file() or entry.resolve() != entry:
+            raise CollectorError(f"candidate training entry is missing or non-canonical: {entry}")
+        extra_assets = _assets(contract).keys() - set(REQUIRED_ASSET_KEYS) - SPLIT_REFERENCE_ASSETS
+        if extra_assets:
+            raise CollectorError(f"unsupported split TARGET assets: {sorted(extra_assets)}")
+
+        # Task mounts only the pinned collector file. A zipapp keeps the rank
+        # entry and its capture dependency under that same protected digest.
+        if not isinstance(__loader__, zipimporter):
+            raise CollectorError("split TARGET requires a collector built by package_target_collector.py")
+        options = _split_launch_options(contract, snapshot)
+        native = _split_native_arguments(
+            contract, output / "train", {"steps": _training(contract)["steps"], **options},
+        )
+        checkpoint = (["--fresh-checkpoint", str(_asset_paths(contract)["checkpoint"])]
+                      if options else [])
+        scheduler = ["--warmup-cosine"] if options.get("lr_decay_style") == "warmup_cosine" else []
         return [
-            sys.executable, "-m", "torch.distributed.run", "--standalone",
-            "--nproc-per-node", str(len(devices)), str(entry),
-            *_native_arguments(contract, output / "train", split_layout=True,
-                               steps=_training(contract)["steps"]),
+            sys.executable, "-I", "-B", "-m", "torch.distributed.run",
+            "--rdzv-backend", "static", "--master-addr", "127.0.0.1",
+            "--nproc-per-node", str(len(devices)), "--no-python",
+            sys.executable, "-I", "-B", str(Path(__loader__.archive).resolve()), "--split-worker",
+            *scheduler, *checkpoint, str(entry), *native,
         ]
     script = snapshot.resolve() / "examples/embodied/giga_brain07/run_giga_brain07_a2d_finetune.sh"
     if not script.is_file():
@@ -1346,11 +1571,11 @@ def _training_command(
 def _numerics(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
     training = _training(contract)
     world_size = _integer(training.get("world_size"), "training.world_size", minimum=1)
+    _uses_native_a2d(contract, snapshot)
     devices = _gpu_devices(world_size)
+    (output / "train").mkdir(parents=True, exist_ok=True)
     command = _training_command(contract, snapshot, output, devices)
     env = _training_environment(contract, snapshot, output, devices)
-    output_train = output / "train"
-    output_train.mkdir(parents=True, exist_ok=True)
     work = output / "work"
     work.mkdir(parents=True, exist_ok=True)
     observation_dir = Path(env[TARGET_OBSERVATION_ENV])

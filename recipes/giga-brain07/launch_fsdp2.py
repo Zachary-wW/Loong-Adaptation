@@ -7,6 +7,12 @@ import tempfile
 from pathlib import Path
 
 
+CPU_THREADS_PER_PROCESS = "2"
+CPU_THREAD_ENV = {
+    "OMP_NUM_THREADS": CPU_THREADS_PER_PROCESS,
+    "MKL_NUM_THREADS": CPU_THREADS_PER_PROCESS,
+}
+
 FSDP_SETTINGS = {
     "fsdp_version": "2",
     "fsdp_auto_wrap_policy": "TRANSFORMER_BASED_WRAP",
@@ -17,6 +23,9 @@ FSDP_SETTINGS = {
 
 
 def check_cuda_build() -> None:
+    # Triton resolves DSL symbols through the kernel function's globals.
+    global tl
+
     import torch
     import triton
     import triton.language as tl
@@ -73,7 +82,7 @@ def main(args: list[str]) -> int:
         "--num_processes", str(len(gpu_ids)), "--num_machines", "1",
         "--gpu_ids", ",".join(gpu_ids),
         "--main_process_ip", "127.0.0.1", "--main_process_port", "0",
-        "--num_cpu_threads_per_process", "2", "--mixed_precision", "no",
+        "--num_cpu_threads_per_process", CPU_THREADS_PER_PROCESS, "--mixed_precision", "no",
         *(part for key, value in FSDP_SETTINGS.items() for part in ("--" + key, value)),
         *args,
     ])

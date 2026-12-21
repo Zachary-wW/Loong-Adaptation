@@ -350,7 +350,7 @@ cuda = SimpleNamespace(is_available=lambda: False)
         self.assertFalse(stage.exists())
         self.assertFalse(destination.exists())
 
-    def prepare_native(self, output, *, launch=None):
+    def native_config_source(self, *, launch=None):
         config, _ = self.setup_window()
         value = json.loads(config.read_text())
         value["optimizers"]["betas"] = tuple(value["optimizers"]["betas"][1:])
@@ -359,13 +359,18 @@ cuda = SimpleNamespace(is_available=lambda: False)
         value["dataloaders"]["train"].update(num_workers=4, persistent_workers=True, prefetch_factor=2)
         source = self.artifacts / "giga-brain-0/configs/giga_brain_0_07_a2d_finetune.py"
         source.write_text("import os\nconfig = " + repr(value))
+        return source
+
+    def prepare_plan(self, output, *extra):
         return subprocess.run([sys.executable, "-B", str(STAGE.with_name("prepare_config.py")),
-                               "--task", str(self.input_task), "--output", str(output), "--steps", "3"],
+                               "--task", str(self.input_task), "--output", str(output), "--steps", "3",
+                               *extra],
                               cwd=ROOT, capture_output=True, text=True, timeout=30)
 
     def test_reference_through_precision_plan_to_bound_task(self):
         dest = self.root / "plans"
-        result = self.prepare_native(dest)
+        self.native_config_source()
+        result = self.prepare_plan(dest)
         self.assertEqual(result.returncode, 0, result.stderr)
         approved = dest / "precision.json"
         loader = json.loads((dest / "performance.json").read_text())["dataloaders"]["train"]
@@ -384,10 +389,86 @@ cuda = SimpleNamespace(is_available=lambda: False)
 
     def test_invalid_launcher_does_not_publish_plans(self):
         dest = self.root / "plans"
-        result = self.prepare_native(dest, launch={"distributed_type": "FSDP", "fsdp_config": {"fsdp_version": 1}})
+        self.native_config_source(launch={"distributed_type": "FSDP", "fsdp_config": {"fsdp_version": 1}})
+        result = self.prepare_plan(dest)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("fsdp_version", result.stderr)
         self.assertFalse(dest.exists())
+
+    def test_explicit_next_token_prediction_changes_only_derived_models(self):
+        self.native_config_source()
+        checkpoint_config = Path(self.task_input_value()["ckpt"]) / "config.json"
+        checkpoint_config.unlink()
+        default = self.root / "default"
+        result = self.prepare_plan(default)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        checkpoint_config.write_bytes(b'{ "enable_next_token_prediction": true }\n')
+        dest = self.root / "explicit"
+        result = self.prepare_plan(dest, "--explicit-next-token-prediction")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((dest / "reference.json").read_bytes(), (default / "reference.json").read_bytes())
+
+        field = "enable_next_token_prediction"
+        audit = json.loads((dest / "audit.json").read_bytes())
+        default_audit = json.loads((default / "audit.json").read_bytes())
+        self.assertEqual(audit["sources_sha256"], {
+            **default_audit["sources_sha256"],
+            str(checkpoint_config): sha256(checkpoint_config.read_bytes()).hexdigest(),
+        })
+        self.assertIn("process_model", audit["override_reasons"][f"models.{field}"])
+        for variant in ("precision", "performance"):
+            expected = json.loads((default / f"{variant}.json").read_bytes())
+            self.assertEqual(expected["models"], {"pretrained": str(checkpoint_config.parent)})
+            expected["models"][field] = True
+            actual = json.loads((dest / f"{variant}.json").read_bytes())
+            self.assertIs(actual["models"][field], True)
+            self.assertEqual(actual, expected)
+            self.assertEqual(audit["changes"][variant], default_audit["changes"][variant] + [
+                {"field": f"models.{field}", "reference": None, "planned": True},
+            ])
+
+    def test_explicit_next_token_prediction_rejects_unverified_inputs_without_publication(self):
+        source = self.native_config_source()
+        original = source.read_text()
+        checkpoint = self.task_input_value()["ckpt"]
+        checkpoint_config = Path(checkpoint) / "config.json"
+        dest = self.root / "explicit"
+
+        def reject(message):
+            result = self.prepare_plan(dest, "--explicit-next-token-prediction")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(message, result.stderr)
+            self.assertFalse(dest.exists())
+
+        checkpoint_config.unlink()
+        reject("config.json")
+        for raw in (b"[]", b"{}", b'{"enable_next_token_prediction": false}',
+                    b'{"enable_next_token_prediction": 1}', b'{"enable_next_token_prediction": "true"}'):
+            with self.subTest(checkpoint_config=raw):
+                checkpoint_config.write_bytes(raw)
+                reject("must explicitly set enable_next_token_prediction to true")
+        checkpoint_config.write_bytes(b'{"enable_next_token_prediction": false, "enable_next_token_prediction": true}')
+        reject("duplicate JSON key")
+
+        checkpoint_config.write_bytes(b'{"enable_next_token_prediction": true}')
+        other = self.root / "other-checkpoint"
+        other.mkdir()
+        (other / "config.json").write_bytes(checkpoint_config.read_bytes())
+        for models, diagnostic in (
+            ({"pretrained": str(other)}, "must match the owner checkpoint path"),
+            ({"pretrained": checkpoint + "/."}, "must match the owner checkpoint path"),
+            ({"pretrained": checkpoint, "enable_next_token_prediction": False}, "requires models with only pretrained"),
+            ({"pretrained": checkpoint, "vision_in_channels": 3}, "requires models with only pretrained"),
+        ):
+            with self.subTest(models=models):
+                source.write_text(original.replace(repr({"pretrained": checkpoint}), repr(models)))
+                reject(diagnostic)
+        source.write_text(original.replace("'gradient_accumulation_steps': 1", "'gradient_accumulation_steps': 2"))
+        reject("train/gradient_accumulation_steps differs")
+        source.write_text(original)
+        checkpoint_config.unlink()
+        checkpoint_config.symlink_to(other / "config.json")
+        reject("config.json must be a regular file")
 
     def test_direct_json_cannot_override_training_semantics(self):
         config, stage = self.setup_window()
@@ -406,7 +487,14 @@ cuda = SimpleNamespace(is_available=lambda: False)
                 self.assertFalse(stage.exists())
 
     def test_native_plan_bind_and_cpu_fixture_round_trip(self) -> None:
-        config, stage = self.setup_window()
+        self.native_config_source()
+        checkpoint = Path(self.task_input_value()["ckpt"])
+        (checkpoint / "config.json").write_text('{"enable_next_token_prediction": true}\n')
+        plans = self.root / "explicit"
+        result = self.prepare_plan(plans, "--explicit-next-token-prediction")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config, stage = plans / "precision.json", self.root / "stage"
+        expected_models = {"pretrained": str(checkpoint), "enable_next_token_prediction": True}
         approved = config.read_bytes()
         result = self.collect_plan(config)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -433,6 +521,7 @@ cuda = SimpleNamespace(is_available=lambda: False)
         staged_plan = stage_root / "sample-plan.json"
         self.assertEqual(staged_plan.read_bytes(), self.sample_plan.read_bytes())
         self.assertEqual((stage_root / "approved-config.json").read_bytes(), approved)
+        self.assertEqual(json.loads(Path(task["assets"]["config"]["path"]).read_bytes())["models"], expected_models)
 
         # Use the real task CLI and staged collector in a separate CPU contract.
         # The fixture's native doubles report accelerator fields, but never use CUDA.
@@ -461,6 +550,8 @@ cuda = SimpleNamespace(is_available=lambda: False)
         task_cli("verify")
         for repetition in ("run-001", "run-002"):
             run = frozen / "baseline" / repetition
+            effective, = run.rglob("native-effective-config.json")
+            self.assertEqual(json.loads(effective.read_bytes())["models"], expected_models)
             metrics = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]
             self.assertEqual(metrics, [
                 {"step": step, "rank": 0, "metrics": {"total_loss": loss}}
@@ -473,7 +564,7 @@ cuda = SimpleNamespace(is_available=lambda: False)
                 for step, identity in enumerate(["7", "11", "7"])
             ])
             self.assertTrue(json.loads((run / "checkpoint.json").read_text())["files"])
-        for path in (config, staged_plan):
+        for path in (config, staged_plan, checkpoint / "config.json"):
             original = path.read_bytes()
             path.write_bytes(original + b"\n")
             self.assertIn("immutable input changed", task_cli("verify", expected=2).stderr)
@@ -541,6 +632,9 @@ cuda = SimpleNamespace(is_available=lambda: False)
                 "{output_dir}",
             ],
         )
+        pinned = {Path(item["path"]).name: item for item in task["base_paths"]}
+        for name in ("giga-models", "giga-datasets", "giga-brain-0", "giga-train"):
+            self.assertEqual(task["assets"][f"native-{name}"], pinned[name])
         self.assertEqual(TEMPLATE.read_bytes(), template_before)
         template = yaml.safe_load(template_before)
         self.assertEqual(template.keys(), task.keys())
@@ -578,6 +672,12 @@ cuda = SimpleNamespace(is_available=lambda: False)
         for flag, value in (("--fsdp_version", "2"), ("--num_processes", "1"), ("--gpu_ids", "3")):
             self.assertEqual(command[command.index(flag) + 1], value)
         self.assertEqual(command[-len(args):], args)
+        thread_flag = command[command.index("--num_cpu_threads_per_process") + 1]
+        self.assertEqual(thread_flag, "2")
+        self.assertEqual(
+            tuple(launch["env"].get(key) for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS")),
+            (thread_flag, thread_flag),
+        )
         self.assertIn("/usr/sbin", launch["env"]["PATH"].split(os.pathsep))
         stage = next(item for item in task["base_paths"] if item["path"] == str(launcher.parent))
         self.assertEqual(stage["sha256"], fingerprint(launcher.parent))
@@ -596,6 +696,36 @@ cuda = SimpleNamespace(is_available=lambda: False)
                 patch("os.execv") as execv:
             self.assertEqual(main(["collector.py"]), 2)
         execv.assert_not_called()
+
+    def test_cuda_probe_exposes_language_module_to_triton_jit(self):
+        import runpy
+        from types import ModuleType
+        from unittest.mock import patch
+
+        launch = runpy.run_path(str(STAGE.with_name("launch_fsdp2.py")))
+        triton = ModuleType("triton")
+        language = ModuleType("triton.language")
+        language.constexpr = object()
+        triton.language = language
+
+        class KernelCaptured(Exception):
+            pass
+
+        def jit(kernel):
+            self.assertIs(kernel.__globals__.get("tl"), language)
+            raise KernelCaptured
+
+        triton.jit = jit
+        driver = ModuleType("triton.backends.nvidia.driver")
+        driver.CudaUtils = lambda: None
+        modules = {
+            "torch": ModuleType("torch"),
+            "triton": triton,
+            "triton.language": language,
+            "triton.backends.nvidia.driver": driver,
+        }
+        with patch.dict(sys.modules, modules), self.assertRaises(KernelCaptured):
+            launch["check_cuda_build"]()
 
     def test_discovery_record_must_be_consistent_before_staging(self):
         allocation = self.root / "allocation.json"
