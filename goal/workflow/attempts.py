@@ -434,6 +434,16 @@ class Attempts:
             failed = {c: r.status for c, r in matched.items() if r.status is not Status.PASS}
             if operation != disposition(failed) or len(self.state["actions"]) >= self.b["repair_limit"]:
                 return 1
+            if "workspace_baseline" in self.b:
+                calls = self.state["calls"]
+                failing = {name: calls[evidence_id][name] for name in failed}
+                for previous, repair in self.state["actions"].items():
+                    prior = calls.get(previous, {})
+                    if repair == operation and all(prior.get(name) == ref for name, ref in failing.items()):
+                        reason = "Repair left an unchanged candidate with the same failing Judge receipts"
+                        self.state["repair_stall"] = {"candidate_id": current.identity.candidate_id, "reason": reason}
+                        self.persist()
+                        raise Blocked(reason)
             self.state["actions"][evidence_id] = operation
             self.persist()
             if "workspace_baseline" in self.b:

@@ -1,6 +1,11 @@
 """Unit checks for monotonic TARGET bridge reconciliation."""
 
+import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from goal.workflow.io import Blocked
 from goal.workflow.target_jobs import TargetJobs
@@ -53,6 +58,24 @@ class TargetJobsTests(unittest.TestCase):
         replay["key"] = "changed"
         self.assertNotEqual(TargetJobs._static_request(first),
                             TargetJobs._static_request(replay))
+
+    def test_target_allowance_counts_frozen_base_and_failed_target(self):
+        with TemporaryDirectory() as frozen:
+            root = Path(frozen).resolve()
+            (root / "baseline").mkdir()
+            (root / "baseline" / "summary.json").write_text(json.dumps({"allocated_gpu_hours": 0.25}))
+            (root / "task.yaml").write_text(json.dumps({"budget": {
+                "max_gpu_hours": 0.5, "max_wall_seconds": 900,
+            }}))
+            state = {"jobs": {
+                "failed": {"side": "target", "submitted": True, **row("failed", gpu=240, wall=240)},
+                "not-submitted": {"side": "target", "submitted": False,
+                                  "budget": {"gpu_seconds": 600}},
+            }}
+            workflow = SimpleNamespace(b={"frozen": str(root)}, directory=root, state=state, _remaining=lambda: 900)
+            with patch("goal.workflow.target_jobs.verify_bridge"):
+                jobs = TargetJobs(workflow)
+            self.assertEqual(jobs._remaining(submitting=True)["gpu_seconds"], 660)
 
 
 if __name__ == "__main__":

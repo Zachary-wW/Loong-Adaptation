@@ -124,13 +124,16 @@ class TargetJobs:
         return requests / "request.json", root / key
 
     def _limits(self):
-        contract = read(Path(self.b["frozen"]) / "task.yaml")
+        frozen = Path(self.b["frozen"])
+        contract = read(frozen / "task.yaml")
+        baseline = read(frozen / "baseline" / "summary.json")
         jobs = [
             job for job in self.state["jobs"].values()
             if job.get("side") == "target"
             and (job.get("submitted") is True or "job_id" in job)
         ]
-        gpu_used = sum(job.get("budget", {}).get("gpu_seconds", 0) for job in jobs)
+        base_gpu_seconds = number(baseline["allocated_gpu_hours"], "BASE allocated_gpu_hours") * 3600
+        gpu_used = base_gpu_seconds + sum(job.get("budget", {}).get("gpu_seconds", 0) for job in jobs)
         wall_used = sum(job.get("budget", {}).get("wall_seconds", 0) for job in jobs)
         gpu_max = number(contract["budget"]["max_gpu_hours"], "budget.max_gpu_hours") * 3600
         wall_max = number(contract["budget"]["max_wall_seconds"], "budget.max_wall_seconds")

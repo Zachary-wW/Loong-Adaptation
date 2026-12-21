@@ -10,13 +10,14 @@ import subprocess
 import sys
 import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from tests.judge import test_judge_cli
-from judge.model import CHECKS, FINAL
+from judge.model import CHECKS, FINAL, Status
 from judge.receipts import lock
 from task.schema import digest
 from tests.workflow.fixtures.runner import owner, runner_env, runner_logs
@@ -92,6 +93,26 @@ class WorkflowLocalTests(WorkflowFixture):
     def test_http_config_cannot_launch_a_new_run(self):
         with self.assertRaisesRegex(Blocked, "remove HTTP"):
             runner_config({"clawo_url": "http://127.0.0.1:12345"})
+
+    def test_same_failed_receipt_does_not_consume_another_managed_repair(self):
+        _, binding = self.start_local("unchanged-repair")
+        binding.update(workspace_baseline={}, repair_limit=2)
+        attempts = Attempts(binding)
+        ref = {"path": "same-failed-receipt", "body_sha256": "same-proof"}
+        first = "precision-gate-v01-01"
+        second = "precision-gate-v02-01"
+        attempts.state["actions"][first] = "repair-precision"
+        attempts.state["calls"].update({first: {"numerics": ref}, second: {"numerics": ref}})
+        run = {"nodes": {"precision-gate": {"evidenceId": second}}}
+        current = SimpleNamespace(identity=SimpleNamespace(candidate_id="c-unchanged"))
+        with (patch("goal.workflow.attempts.runtime", return_value=nullcontext((current, {}))),
+              patch.object(attempts, "associate", return_value={"numerics": SimpleNamespace(status=Status.FAIL)}),
+              patch.object(attempts, "check_expiry"), patch.object(attempts, "handoff_repair") as handoff):
+            with self.assertRaisesRegex(Blocked, "unchanged candidate"):
+                attempts.dispatch(run, "unused", "repair-precision", "precision-gate")
+            handoff.assert_not_called()
+        self.assertEqual(attempts.state["actions"], {first: "repair-precision"})
+        self.assertEqual(json.loads(attempts.path.read_text())["repair_stall"]["candidate_id"], "c-unchanged")
 
     def test_owner_exit_after_connect_only_retries_offline_reads(self):
         client = Clawo({"run_dir": str(self.protected), "run_id": "closing"})
@@ -293,6 +314,23 @@ class WorkflowTests(WorkflowFixture):
             client.state(live=True)
         with self.assertRaisesRegex(RemoteError, "unavailable"):
             client.request("steer", text="stale")
+
+    def test_replayed_handoff_does_not_queue_the_same_steer_again(self):
+        run = "replayed-handoff"
+        directory = self.setup_run(run, {"pause": True})
+        self.run_cli("start", run)
+        self.wait((directory / "goals.jsonl").exists)
+        client = owner(self.protected, run)
+        first = "Continue the precision stage for precision-gate-v01-01."
+        second = "Continue the precision stage for precision-gate-v02-01."
+        try:
+            for message in (first, first, second):
+                self.assertIs(client.request("steer", text=message)["steered"], True)
+            events = self.jsonl(directory / "clawo" / run / "events.jsonl")
+            self.assertEqual([e["text"] for e in events if e["type"] == "steer"], [first, second])
+        finally:
+            self.run_cli("cancel", run)
+            self.terminal(run)
 
     def test_start_status_final_and_protected_paths(self):
         out = self.target / "probe.json"

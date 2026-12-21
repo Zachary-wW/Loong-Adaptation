@@ -99,6 +99,8 @@ Task 将 raw artifact、`invocation.json`、`gpu-guard.json` 和 `target-record.
 
 正式 TARGET 使用一个作业采集候选的全部训练观测。提交键绑定 `run_id`、`candidate_id`、快照摘要、确定性 `attempt_id` 和 `side=target`。Workflow 在提交前持久化请求，恢复时按原键查询。CPU 调度夹具另按检查和活动尝试分配键。BASE 在 Prepare 中执行，不经过 TARGET bridge。
 
+Workflow 为正式 TARGET 计算 GPU 余额时，扣除冻结 BASE 摘要中的实际 GPU 用量和已提交 TARGET 作业的用量。失败作业已经消耗的 GPU 时间同样计入。跨冻结任务的额外使用量由任务所有者在预算中扣除。
+
 | 查询结果 | 恢复动作 |
 | --- | --- |
 | 作业运行中 | 重新关联并继续等待 |
@@ -106,4 +108,4 @@ Task 将 raw artifact、`invocation.json`、`gpu-guard.json` 和 `target-record.
 | 没有已知作业且权威查询确认未提交 | 在剩余预算内以原键提交 |
 | 查询超时、结果冲突或语义无法证明 | 阻塞，保留待核对状态 |
 
-取消或超时后核查进程退出与资源释放。已知作业消失、失败或清理未确认时阻塞。重启不能绕过这些限制。Handoff 汇总受保护的当前状态，便于会话交接。训练 checkpoint 恢复需要单独任务和对照实验，短程检查按作业恢复语义验收。
+取消或超时后核查进程退出与资源释放。已知作业消失、失败或清理未确认时阻塞。重启不能绕过这些限制。受管理的候选若修后仍产生相同的失败回执，Workflow 保留回执和剩余额度，状态显示候选未变动并停止重复回修。同一阶段、同一证据的交接使用 Clawo 的已提交事件重放，响应丢失后重试仍只入队一次。训练 checkpoint 恢复需要单独任务和对照实验，短程检查按作业恢复语义验收。
