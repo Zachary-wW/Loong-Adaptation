@@ -9,7 +9,6 @@ cluster's GPU isolation.
 import argparse
 import fcntl
 import json
-import math
 import os
 import signal
 import shutil
@@ -315,7 +314,7 @@ def _group_empty(pid):
 def _budget(state, end=None):
     started = state["started_unix"]
     elapsed = (time.time() if end is None else end) - started
-    wall = max(state["budget"]["wall_seconds"], math.ceil(elapsed))
+    wall = max(state["budget"]["wall_seconds"], elapsed)
     return {"gpu_seconds": wall * state["gpus"], "wall_seconds": wall}
 
 

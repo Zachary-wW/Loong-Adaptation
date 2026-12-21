@@ -24,7 +24,7 @@ from tests.workflow.fixtures.runner import owner, runner_env, runner_logs
 from tests.cli_fixture import ROOT, CliFixture
 from goal.workflow.__main__ import fingerprint, handoff, main
 from goal.workflow.attempts import Attempts
-from goal.workflow.io import Blocked, Clawo, RemoteError, locked, runner_config
+from goal.workflow.io import Blocked, Clawo, RemoteError, locked, read, runner_config
 from goal.workflow.runtime import runtime
 from tests.workflow.fixtures.driver import publish, select
 
@@ -320,14 +320,25 @@ class WorkflowTests(WorkflowFixture):
         directory = self.setup_run(run, {"pause": True})
         self.run_cli("start", run)
         self.wait((directory / "goals.jsonl").exists)
-        client = owner(self.protected, run)
-        first = "Continue the precision stage for precision-gate-v01-01."
-        second = "Continue the precision stage for precision-gate-v02-01."
+        attempts = Attempts(read(directory / "binding.json"))
+        exchange = Clawo._exchange
+        sent = []
+
+        def lose_first_reply(client, channel, request):
+            reply = exchange(client, channel, request)
+            sent.append(request["text"])
+            if len(sent) == 1:
+                raise ConnectionResetError("Clawo closed before replying")
+            return reply
+
         try:
-            for message in (first, first, second):
-                self.assertIs(client.request("steer", text=message)["steered"], True)
+            with patch.object(Clawo, "_exchange", lose_first_reply):
+                for evidence in ("precision-gate-v01-01", "precision-gate-v02-01"):
+                    attempts.steer("precision", evidence)
+            self.assertEqual(len(sent), 3)
+            self.assertEqual(sent[0], sent[1])
             events = self.jsonl(directory / "clawo" / run / "events.jsonl")
-            self.assertEqual([e["text"] for e in events if e["type"] == "steer"], [first, second])
+            self.assertEqual([e["text"] for e in events if e["type"] == "steer"], sent[1:])
         finally:
             self.run_cli("cancel", run)
             self.terminal(run)

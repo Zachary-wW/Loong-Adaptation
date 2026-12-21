@@ -11,7 +11,7 @@ from judge.bindings import read_bytes as read_protected, snapshot_digest
 from judge.target import load as load_target
 from task.preflight import fingerprint
 from task.runner import decode_json
-from task.schema import canonical, fields, integer, number
+from task.schema import canonical, fields, number
 
 from goal.workflow.transfer import receive_evidence, send_snapshot
 from goal.workflow.io import Blocked, ident, read, require, safe, save, sha
@@ -79,11 +79,11 @@ class TargetJobs:
             "status": result["status"],
             "cleaned": result["cleaned"],
             "budget": {
-                "gpu_seconds": integer(budget["gpu_seconds"], "TARGET bridge gpu_seconds"),
+                "gpu_seconds": number(budget["gpu_seconds"], "TARGET bridge gpu_seconds"),
             },
         }
         if "wall_seconds" in budget:
-            row["budget"]["wall_seconds"] = integer(
+            row["budget"]["wall_seconds"] = number(
                 budget["wall_seconds"], "TARGET bridge wall_seconds")
         return row
 

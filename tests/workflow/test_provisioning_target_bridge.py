@@ -102,7 +102,7 @@ class TargetBridgeAdapterTests(unittest.TestCase):
             _reconcile(state, dict(budget=budget, evidence=str(job)))
             self.assertEqual(state["status"], "succeeded")
             self.assertTrue(state["cleaned"])
-            self.assertEqual(state["budget"], {"gpu_seconds": 2, "wall_seconds": 1})
+            self.assertEqual(state["budget"], {"gpu_seconds": 1, "wall_seconds": 0.5})
 
     def test_venv_executable_keeps_lexical_symlink(self):
         with tempfile.TemporaryDirectory() as raw:

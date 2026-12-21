@@ -99,7 +99,7 @@ Task 将 raw artifact、`invocation.json`、`gpu-guard.json` 和 `target-record.
 
 正式 TARGET 使用一个作业采集候选的全部训练观测。提交键绑定 `run_id`、`candidate_id`、快照摘要、确定性 `attempt_id` 和 `side=target`。Workflow 在提交前持久化请求，恢复时按原键查询。CPU 调度夹具另按检查和活动尝试分配键。BASE 在 Prepare 中执行，不经过 TARGET bridge。
 
-Workflow 为正式 TARGET 计算 GPU 余额时，扣除冻结 BASE 摘要中的实际 GPU 用量和已提交 TARGET 作业的用量。失败作业已经消耗的 GPU 时间同样计入。跨冻结任务的额外使用量由任务所有者在预算中扣除。
+Workflow 为正式 TARGET 计算 GPU 余额时，扣除冻结 BASE 摘要中的实际 GPU 用量和当前运行已提交 TARGET 作业的用量。失败作业已经消耗的 GPU 时间同样计入。时间计量保留小数秒，跨运行的额外用量由任务所有者在新预算中扣除。
 
 | 查询结果 | 恢复动作 |
 | --- | --- |

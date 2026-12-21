@@ -76,6 +76,10 @@ class TargetJobsTests(unittest.TestCase):
             with patch("goal.workflow.target_jobs.verify_bridge"):
                 jobs = TargetJobs(workflow)
             self.assertEqual(jobs._remaining(submitting=True)["gpu_seconds"], 660)
+            observed = TargetJobs._row({"result": "found", "schema_version": "1", "key": "key",
+                                        **row("failed", gpu=240.5, wall=240.5)})
+            jobs._merge(state["jobs"]["failed"], observed)
+            self.assertEqual(jobs._remaining(submitting=True)["gpu_seconds"], 659.5)
 
 
 if __name__ == "__main__":

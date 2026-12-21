@@ -16,7 +16,7 @@ from task.schema import canonical, digest, fields, integer
 
 from goal.workflow.candidate import DraftViolation, capture, inventory, snapshot_manifest
 from goal.workflow.guidance import HINTS, event, placement_event
-from goal.workflow.io import Blocked, Clawo, ident, read, require, safe, save, sha
+from goal.workflow.io import Blocked, Clawo, RemoteError, ident, read, require, safe, save, sha
 from goal.workflow.runtime import receipt, record, runtime, set_attempt
 from goal.workflow.spec import FINAL, gate_checks
 from goal.workflow.target_jobs import TargetJobs
@@ -460,7 +460,11 @@ class Attempts:
         # the red Gate in Clawo; the native steer queue reopens a settled Goal.
         path = self.directory / "handoff.json"
         text = f"Continue the {stage} stage for {evidence_id}. Read the updated handoff at {path} before acting."
-        reply = self.clawo.request("steer", text=text)
+        try:
+            reply = self.clawo.request("steer", text=text)
+        except RemoteError:
+            self._remaining()
+            reply = self.clawo.request("steer", text=text)
         require(reply.get("steered") is True, "Clawo did not queue the handoff for the next Goal")
 
     def _guidance(self, observation):
