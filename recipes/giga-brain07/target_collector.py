@@ -1072,6 +1072,11 @@ def _training_environment(
         "NORM_STATS_PATH": str(assets["norm_stats"]),
     }
     if _split_layout(snapshot):
+        allocator = contract.get("base_launch", {}).get("env", {}).get("PYTORCH_CUDA_ALLOC_CONF")
+        if allocator is not None:
+            if allocator != "expandable_segments:True":
+                raise CollectorError("unsupported frozen GigaBrain CUDA allocator")
+            env["PYTORCH_CUDA_ALLOC_CONF"] = allocator
         # These are BASE reference artifacts, separate from the assets resolved
         # by the live TARGET model and data builders. The rank hashes the mounts.
         if _split_launch_options(contract, snapshot):
