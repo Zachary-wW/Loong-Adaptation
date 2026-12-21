@@ -6,6 +6,24 @@
 
 默认运行设置下，TARGET-03 与两份默认 BASE 的比较均在第 25、28、30 步超过本轮锁定容差。正式验收状态为 `NOT_PROVEN`。复测证据见 [Issue #3](https://github.com/Zachary-wW/Loong-Adaptation/issues/3#issuecomment-7874036893)。
 
+## 复查当前 LoongForge 候选
+
+从本仓库根目录执行，将 `CANDIDATE` 指向已复核的 LoongForge 工作树。示例的 `--print-argv` 输出实际启动会用的参数数组和白名单环境变量，启动计划可在 CPU 上检查。脚本核对冻结比较使用的训练字段及唯一的 checkpoint、dataset 绑定。资产身份沿用 Task 预检。
+
+```sh
+example="$CANDIDATE/examples/gr00t_n1_7/run_gr00t_n1_7_finetune.sh"
+bash "$example" --print-argv --strict-deterministic --stop-step 30 |
+  python3 -B recipes/gr00t-n1-7/check_candidate_plan.py
+bash "$example" --print-argv |
+  python3 -B recipes/gr00t-n1-7/check_candidate_plan.py --default
+```
+
+strict 示例设置 `CUBLAS_WORKSPACE_CONFIG=:4096:8`，Policy 构造时启用 PyTorch 严格确定性。LoongForge Trainer 用 `--train-iters 30` 结束开发窗口，cosine 调度仍跨度 10,000 步、预热 500 步。普通启动沿用 10,000 次更新和原性能设置。示例继承操作者设置的 `CUDA_VISIBLE_DEVICES`，也保留用于无 GPU 检查的空值。
+
+实际复测前绑定已批准的 checkpoint、数据、Cosmos 处理器、原生根、模态和派生统计，使用从 step 0 开始的全新输出目录。候选从选中的 checkpoint 读取 `processor_config.json`、`statistics.json` 和 `embodiment_id.json`，数据的绝对统计来自 `meta/stats.json`，派生相对统计由 `data.relative_stats_path` 绑定。样本 ID 使用 LeRobot 元数据的 episode ID 和零基窗口起点，按既有[样本计划](PLAN.md)核对顺序。切换 Isaac-GR00T 源树时新开训练进程。
+
+本地检查只证明启动配置。要验证此候选的 strict 训练结果，获批后用同一入口运行 30 次真实更新，按已冻结的 strict BASE 口径核对实际样本顺序和逐步 loss。上文的开发复测结果属于 2026-12-20 的候选，正式验收仍为 `NOT_PROVEN`。
+
 ## 准备顺序
 
 1. 按[原生配置提取](CONFIG.md)生成配置目录。导出时使用随后要绑定的原生参考、checkpoint 和数据集。模态 Python 文件应是参考树内受审的文件。保留 `config.json`、`modality.json`、`provenance.json`，供计划和入口核对原生参数、路径与来源。
