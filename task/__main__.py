@@ -1,5 +1,6 @@
 import argparse
 import json
+import signal
 import sys
 from pathlib import Path
 
@@ -31,7 +32,11 @@ def main(argv=None):
         if args.command == "target":
             from task.target import target
 
-            print(json.dumps(target(args.frozen, args.binding, args.output)))
+            previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
+            try:
+                print(json.dumps(target(args.frozen, args.binding, args.output)))
+            finally:
+                signal.signal(signal.SIGTERM, previous)
         elif args.command == "verify":
             record = verify(args.frozen)
             print(json.dumps({"status": "VERIFIED", "task_id": record["task_id"], "frozen": str(args.frozen.resolve())}))

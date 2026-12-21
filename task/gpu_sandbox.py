@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from task import TaskError
+from task.launcher import LAUNCHER
 from task.preflight import sha256_file
 from task.schema import fields, require, text
 
@@ -73,9 +74,6 @@ def _python_bindings(python: Path) -> list[Path]:
     if (prefix / "lib").is_dir():
         return [prefix]
     return [resolved]
-
-
-LAUNCHER = "launcher-v1"
 
 
 def sandbox_protocol(value: dict) -> str | None:

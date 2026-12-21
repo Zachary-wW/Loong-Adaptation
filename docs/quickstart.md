@@ -36,7 +36,7 @@ TARGET Python：/absolute/path/to/target-env/bin/python
 
 先只读检查仓库提交、真实训练入口和配置、两套环境、权重、数据、tokenizer、GPU、磁盘、可写范围和已有 sandbox 或 scheduler。只询问源码和环境无法回答的决定，选项要基于你实际找到的证据。
 
-再运行 `python3 -m goal inspect`，按 `goal/templates/FORMULATOR_BRIEF.md` 完成分析并运行 `python3 -m goal formulate`。先把任务、未解决问题和预算交给我确认。我批准这个任务和 GPU 预算后，继续完成 BASE 冻结、模型适配、精度检查、Judge 验收、必要修复和 delivery 交付，不要停在计划或只给建议。没有明确批准时不要启动 GPU，不要修改共享资产，不要发送外部消息，也不要声称正式验收通过。
+再运行 `python3 -m goal inspect`，按 `goal/templates/FORMULATOR_BRIEF.md` 完成分析并运行 `python3 -m goal formulate`。先把任务、未解决问题和预算交给我确认。我批准任务和 GPU 预算后，按选定范围执行。开发回归核对 BASE 与 TARGET 的实际样本、逐步 loss、耗时和吞吐，记录改动与未验证项。正式验收还需核实隔离与作业管理能力，从 BASE 冻结开始，完成适配、Judge 检查、必要修复及交付。只有当前候选取得正式 accept 回执后才能声明验收通过。没有明确批准时不要启动 GPU、修改共享资产或发送外部消息。
 ```
 
 提示中的顺序很重要。Codex 先观察仓库、环境、资产和资源，再构造 `inspection.json`。没有预检证据时，不要填训练命令、样本 ID、阈值或预算。

@@ -7,7 +7,9 @@ No real GPU is required or exercised by this module.
 import hashlib
 import json
 import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,7 +19,7 @@ from task import TaskError
 from task.gpu_sandbox import AUXILIARY_DEVICES, GpuSandbox
 from task.preflight import fingerprint, sha256_file
 from task.target import ARTIFACTS, CHECKS, RECORD_VERSION, load_binding
-from tests.target_fixture import EXPECTED, TargetFixture, existing_test_gpu_mounts
+from tests.target_fixture import EXPECTED, TargetFixture, existing_test_gpu_mounts, portable_target_command
 
 
 def tree_hash(root: Path) -> str:
@@ -202,6 +204,34 @@ class TargetBindingTests(TargetFixture):
 
 
 class TargetPublicationTests(TargetFixture):
+    def test_terminating_task_reaps_the_launcher_group(self):
+        self.prepare_freeze()
+        self.make_candidate()
+        marker = self.root / "launcher.pid"
+        launcher = self.sandbox_stub("operator")
+        self.write_exec(launcher, f'#!/bin/sh\necho $$ > "{marker}"\nexec /bin/sleep 15\n')
+        sandbox = dict(path=str(launcher), sha256=sha256_file(launcher), protocol="launcher-v1")
+        self.write_binding(self.make_collector(), launcher, sandbox=sandbox)
+        output = self.root / "target-evidence"
+        cmd = portable_target_command(
+            ["target", "--frozen", str(self.frozen), "--binding", str(self.binding),
+             "--output", str(output)], self.root / "portable-devices")
+        with subprocess.Popen(cmd, cwd=self.root, env=self.target_env, stderr=subprocess.PIPE) as task:
+            try:
+                deadline = time.monotonic() + 10
+                while not marker.exists() and task.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(marker.exists())
+                task.terminate()
+                _, error = task.communicate(timeout=5)
+                self.assertEqual(task.returncode, 2, error)
+                with self.assertRaises(ProcessLookupError):
+                    os.killpg(int(marker.read_text()), 0)
+                self.assertFalse(output.exists())
+            finally:
+                if task.poll() is None:
+                    task.kill()
+
     def test_failed_operator_launcher_does_not_run_collector_or_publish(self):
         self.prepare_freeze()
         self.make_candidate()

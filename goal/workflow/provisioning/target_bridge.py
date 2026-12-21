@@ -111,8 +111,6 @@ def _template(path):
     require(template["isolation"] == ISOLATION, f"TARGET template isolation must be {ISOLATION}")
     repository = _canonical(template["repository"], "TARGET template repository", directory=True)
     python = _executable(template["python"], "TARGET template python")
-    sandbox = GpuSandbox.bind(template["sandbox"])
-    sandbox.verify()
     gpu = template["gpu"]
     fields(gpu, "TARGET template gpu",
            ("visible_devices", "selected_uuids", "min_free_memory_mib"))
@@ -137,7 +135,6 @@ def _template(path):
         "repository": repository,
         "python": python,
         "env": _environment(template["env"]),
-        "sandbox": sandbox.record(),
         "gpu": gpu,
         "evidence_root": evidence_root,
         "allowed_roots": _roots(template["allowed_roots"]),
@@ -333,6 +330,12 @@ def _supervise(job, argv, deadline):
         try:
             code = task.wait(timeout=max(0, limit - time.monotonic()))
         except subprocess.TimeoutExpired:
+            # Let Task reap its separate collector group before a forced stop.
+            task.terminate()
+            try:
+                task.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
             try:
                 os.killpg(task.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -404,6 +407,7 @@ def _submit(request, template, root, snapshot_stream=None):
         _saved_request(job, request)
         return _reconcile(_read_state(state_path), request)
     _check_live(request)
+    GpuSandbox.bind(template["sandbox"]).verify()
     evidence = Path(request["evidence"])
     require(not os.path.lexists(evidence), "TARGET evidence already exists before submission")
     temporary = Path(tempfile.mkdtemp(prefix=f".{key}.", dir=root))

@@ -12,6 +12,8 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from task.launcher import LAUNCHER, matches_invocation
+
 from .errors import DeliveryError
 from .io import (
     canonical,
@@ -530,7 +532,7 @@ def _guard_semantics(guard: dict[str, Any], gpu: dict[str, Any]) -> None:
 def _pinned_external(value: dict[str, Any], name: str, *, sandbox: bool = False) -> str | None:
     _fields(value, name, {"path", "sha256"}, ("protocol",) if sandbox else ())
     if sandbox and "protocol" in value:
-        require(value["protocol"] == "launcher-v1", "unsupported GPU sandbox protocol")
+        require(value["protocol"] == LAUNCHER, "unsupported GPU sandbox protocol")
     path_text = text(value["path"], f"{name}.path", maximum=4096)
     require(os.path.isabs(path_text), f"{name}.path must be absolute")
     sha256(value["sha256"], f"{name}.sha256")
@@ -641,12 +643,8 @@ def load_target(root: Path, frozen: FrozenEvidence) -> TargetEvidence:
             relative = f"{check}/{key}/invocation.json"
             data = read_bytes(root / relative)
             require(identity(data) == invocations[check][key], f"TARGET invocation digest changed: {relative}")
-            if "protocol" in sandbox:
-                invocation = load_json_bytes(data, relative)
-                require(isinstance(invocation, dict) and isinstance(invocation.get("argv"), list)
-                        and invocation["argv"][:3] == [sandbox["path"], "--protocol", sandbox["protocol"]]
-                        and invocation.get("exit_code") == 0 and invocation.get("error") is None,
-                        f"TARGET launcher mismatch or failure: {relative}")
+            require(matches_invocation(record, load_json_bytes(data, relative), check, int(key[4:])),
+                    f"TARGET launcher mismatch or failure: {relative}")
             touched.append(root / relative)
 
     metrics = [

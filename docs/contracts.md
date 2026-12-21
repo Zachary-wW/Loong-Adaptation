@@ -95,7 +95,7 @@ Final Contract 只调用 `accept`，不新启 GPU；结单前复核候选仍有�
 
 正式 TARGET 由 `python -m task target --frozen RUN --binding BINDING --output NEW_EVIDENCE` 执行。Task 先检查 GPU 并写入 `gpu-guard.json`，再调用部署方绑定的隔离启动器。旧绑定沿用 Bubblewrap。已有隔离设施可显式配置[启动器协议](../task/README.md#operator-launcher)。两条路径都要求输入只读、输出独立、隔离网络、进程和未授权 GPU，禁止候选访问 BASE 结果、Judge 目录和凭据。环境不满足时停止。设备列表长度必须等于 `budget.gpus` 与 `training.world_size`。
 
-部署方在启用前验证实际隔离能力。Task 核对启动器身份并记录调用，Judge 和离线回放复核摘要。显式声明协议时还核对调用的程序、协议和退出结果。摘要只能证明绑定文件的身份，无法证明操作系统实际阻止了越权访问。
+部署方在启用前验证实际隔离能力。Task 核对启动器身份并记录调用，Judge 和离线回放复核摘要。显式声明协议时还核对调用的程序、协议、采集器路径、设备顺序、检查项、重复序号和退出结果。摘要只能证明绑定文件的身份，无法证明操作系统实际阻止了越权访问。
 
 Task 将 raw artifact、`invocation.json`、`gpu-guard.json` 和 `target-record.json` 原子发布为受保护证据；目录为 `0500`，文件为 `0400`，已有输出不复用。Judge 在 `official_target` 模式只读取并复核该证据，解析 `run.json.target`，核对 record、artifact、invocation、候选指纹和 GPU guard，不启动 candidate 或 GPU。`local_fixture` 仍只允许零 GPU、`formal_acceptance: false`，不能作为真实 TARGET 证据。
 

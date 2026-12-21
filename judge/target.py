@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from task.gpu_sandbox import sandbox_protocol
+from task.launcher import matches_invocation
 from task.preflight import fingerprint, overlaps, sha256_file
 from task.runner import decode_json
 from task.schema import digest, fields, integer, require, text
@@ -180,7 +181,7 @@ def load(value: dict, *, judge_root: Path, frozen: Path, freeze_digest: str,
     require(collector["sha256"] == collector_digest,
             "TARGET record collector does not match the protected run collector")
     sandbox = record["sandbox"]
-    protocol = sandbox_protocol(sandbox)
+    sandbox_protocol(sandbox)
     _sha256(sandbox["sha256"], "TARGET record sandbox.sha256")
     _pinned_file(sandbox, "TARGET sandbox")
 
@@ -272,12 +273,8 @@ def load(value: dict, *, judge_root: Path, frozen: Path, freeze_digest: str,
             data = _read_bytes(directory / check / key / "invocation.json")
             require(_raw_identity(data) == invocations[check][key],
                     f"TARGET invocation digest changed: {check}/{key}/invocation.json")
-            if protocol:
-                invocation = decode_json(data)
-                require(isinstance(invocation, dict) and isinstance(invocation.get("argv"), list)
-                        and invocation["argv"][:3] == [sandbox["path"], "--protocol", protocol]
-                        and invocation.get("exit_code") == 0 and invocation.get("error") is None,
-                        f"TARGET launcher mismatch or failure: {check}/{key}")
+            require(matches_invocation(record, decode_json(data), check, int(key[4:])),
+                    f"TARGET launcher mismatch or failure: {check}/{key}")
 
     return TargetEvidence(directory, record, record_sha256, candidate_id, candidate_fingerprint,
                           dict(repetitions), dict(artifacts), dict(invocations),

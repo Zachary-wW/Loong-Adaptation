@@ -207,7 +207,6 @@ def _run_collector(binding: TargetBinding, contract: dict, frozen: Path, check: 
                   "cwd": str(published_output),
                   "env": binding.sandbox.environment(binding.gpu_indices),
                   "timeout_seconds": remaining, "exit_code": None, "error": None}
-    process = None
     stdout = (output / "stdout.log").open("xb")
     stderr = (output / "stderr.log").open("xb")
     try:
@@ -222,6 +221,9 @@ def _run_collector(binding: TargetBinding, contract: dict, frozen: Path, check: 
         except subprocess.TimeoutExpired:
             _stop_group(process)
             invocation["error"] = f"TARGET collector timed out after {remaining:.3f}s"
+        except BaseException:
+            _stop_group(process)
+            raise
         else:
             try:
                 os.killpg(process.pid, 0)

@@ -471,11 +471,28 @@ class DeliveryReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(DeliveryError, "launcher mismatch"):
             load_target(fixture.target, frozen)
         for check, runs in record["invocations"].items():
-            invocation = {"argv": [record["sandbox"]["path"], "--protocol", "launcher-v1"],
-                          "exit_code": 0, "error": None}
+            argv = [record["sandbox"]["path"], "--protocol", "launcher-v1",
+                    "--python", "/python", "--collector", record["collector"]["path"],
+                    "--snapshot", "/snapshot", "--contract", "/task", "--output-dir", "/out",
+                    "--gpu", "0", "GPU-fixture-0", "--gpu", "1", "GPU-fixture-1",
+                    "--check-id", check, "--attempt-id", "t-1", "--repetition", "1"]
+            invocation = {"argv": argv, "exit_code": 0, "error": None}
             runs["run-001"] = _write(fixture.target / check / "run-001/invocation.json", invocation)
         _write(path, record)
         self.assertEqual(load_target(fixture.target, frozen).record["sandbox"], record["sandbox"])
+        del record["sandbox"]["protocol"]
+        _write(path, record)
+        with self.assertRaisesRegex(DeliveryError, "launcher mismatch"):
+            load_target(fixture.target, frozen)
+        record["sandbox"]["protocol"] = "launcher-v1"
+        for invalid in (dict(invocation, exit_code=False), dict(invocation, error="failed"),
+                        dict(invocation, argv=argv[:3]),
+                        dict(invocation, argv=[arg if arg != "GPU-fixture-0" else "GPU-wrong" for arg in argv])):
+            with self.subTest(invocation=invalid):
+                runs["run-001"] = _write(fixture.target / check / "run-001/invocation.json", invalid)
+                _write(path, record)
+                with self.assertRaisesRegex(DeliveryError, "launcher mismatch"):
+                    load_target(fixture.target, frozen)
         record["sandbox"]["protocol"] = "unknown"
         _write(path, record)
         with self.assertRaisesRegex(DeliveryError, "GPU sandbox protocol"):

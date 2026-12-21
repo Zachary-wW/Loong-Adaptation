@@ -134,6 +134,32 @@ class TargetBridgeAdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(TaskError, "saved request changed"):
                 _saved_request(job, request)
 
+    def test_retired_launcher_blocks_only_new_submissions(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw).resolve()
+            template_path = root / "template.json"
+            sandbox = dict(path=str(root / "retired"), sha256="0" * 64, protocol="launcher-v1")
+            template_path.write_bytes(canonical(dict(
+                schema_version="1", isolation=target_bridge.ISOLATION, repository=str(root),
+                python=sys.executable, env={}, sandbox=sandbox, evidence_root=str(root),
+                allowed_roots={k: [str(root)] for k in ("candidate", "frozen", "collector")},
+                provisioning=str(template_path),
+                gpu=dict(visible_devices=["0"], selected_uuids=["GPU-0"], min_free_memory_mib=1))))
+            with patch.object(target_bridge, "load_manifest"), patch.object(target_bridge, "check_readiness"):
+                template = target_bridge._template(str(template_path))
+            request = dict(key="a" * 64, evidence=str(root / "out"),
+                           budget=dict(deadline_unix=time.time() + 10, remaining_wall_seconds=10,
+                                       remaining_gpu_seconds=10))
+            with self.assertRaisesRegex(TaskError, "missing GPU sandbox"):
+                _submit(request, template, root)
+            job = root / request["key"]
+            self.assertFalse(job.exists())
+            job.mkdir()
+            (job / "request.json").write_bytes(canonical(request))
+            state = dict(key=request["key"], job_id="original", status="failed")
+            (job / "state.json").write_bytes(canonical(state))
+            self.assertEqual(_submit(request, template, root), state)
+
     def test_expired_request_blocks_before_submit(self):
         request = {"budget": {"deadline_unix": time.time() - 1,
                               "remaining_wall_seconds": 1,
