@@ -319,6 +319,7 @@ class WorkflowTests(WorkflowFixture):
         run = "replayed-handoff"
         directory = self.setup_run(run, {"pause": True})
         self.run_cli("start", run)
+        pid = int((directory / "owner.pid").read_text())
         self.wait((directory / "goals.jsonl").exists)
         attempts = Attempts(read(directory / "binding.json"))
         exchange = Clawo._exchange
@@ -342,6 +343,15 @@ class WorkflowTests(WorkflowFixture):
         finally:
             self.run_cli("cancel", run)
             self.terminal(run)
+
+            def owner_exited():
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return True
+                return False
+
+            self.wait(owner_exited)
 
     def test_start_status_final_and_protected_paths(self):
         out = self.target / "probe.json"
