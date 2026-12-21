@@ -24,7 +24,9 @@ class CpuSandboxPreflightTest(unittest.TestCase):
             binary = root / "bwrap"
             binary.write_text(
                 "#!/bin/sh\n"
-                'for last; do :; done\n'
+                'for last; do\n'
+                '    if [ "$last" = /missing-asset ]; then exit 9; fi\n'
+                'done\n'
                 'if [ "$last" = /usr/bin/true ]; then\n'
                 '    printf "probe-private-output" >&2\n'
                 f'    exit {probe_exit}\n'
@@ -65,11 +67,11 @@ class CpuSandboxPreflightTest(unittest.TestCase):
             with self.subTest(check=check):
                 result, launched, invocation = self.run_fixture_with_probe_exit(1, check)
                 self.assertEqual(result.status, Status.ERROR)
-                self.assertEqual(result.reason, "CPU sandbox unavailable: namespace preflight exited 1")
+                self.assertEqual(result.reason, "CPU sandbox unavailable: setup preflight exited 1")
                 self.assertFalse(launched)
                 self.assertIsNone(invocation)
 
-    def test_probe_shares_namespace_flags_and_is_bounded(self):
+    def test_probe_shares_launch_mounts_and_is_bounded(self):
         sandbox = CpuSandbox(Path("/fixture/bwrap"), "0" * 64)
         cwd = Path("/output")
         args = ("/usr/bin/python3", Path("/collector.py"), Path("/snapshot"),
@@ -81,15 +83,23 @@ class CpuSandboxPreflightTest(unittest.TestCase):
               mock.patch("judge.isolation.time.monotonic", return_value=10),
               mock.patch("judge.isolation.subprocess.run",
                          side_effect=subprocess.TimeoutExpired(["probe"], 0.25)) as run):
-            with self.assertRaisesRegex(CpuSandboxUnavailable, "namespace preflight timed out"):
+            with self.assertRaisesRegex(CpuSandboxUnavailable, "setup preflight timed out"):
                 sandbox.command(*args, probe_deadline=10.25)
             verify.assert_called_once_with()
         probe, = run.call_args.args
-        first_bind = command.index("/snapshot") - 1
-        self.assertEqual(probe, [*command[:first_bind], "--chdir", "/", "--clearenv", "--", "/usr/bin/true"])
+        self.assertEqual(probe, [*command[:command.index("--")], "--", "/usr/bin/true"])
         self.assertEqual(run.call_args.kwargs["timeout"], 0.25)
         for stream in ("stdin", "stdout", "stderr"):
             self.assertEqual(run.call_args.kwargs[stream], subprocess.DEVNULL)
+
+    def test_failed_asset_mount_blocks_numeric_collector_as_sandbox_error(self):
+        result, launched, invocation = self.run_fixture_with_probe_exit(
+            0, "numerics", assets={"asset": {"path": "/missing-asset"}},
+        )
+        self.assertEqual((result.status, result.reason),
+                         (Status.ERROR, "CPU sandbox unavailable: setup preflight exited 9"))
+        self.assertFalse(launched)
+        self.assertIsNone(invocation)
 
     def test_numeric_sandbox_validation_errors_keep_their_diagnostics(self):
         for error in (TaskError("bubblewrap executable changed"), OSError("fixture path unreadable")):
@@ -119,7 +129,7 @@ class CpuSandboxPreflightTest(unittest.TestCase):
         with mock.patch("judge.isolation.subprocess.run", side_effect=OSError("probe-private-output")):
             result, launched, invocation = self.run_fixture_with_probe_exit(0, "numerics")
         self.assertEqual(result.status, Status.ERROR)
-        self.assertEqual(result.reason, "CPU sandbox unavailable: namespace preflight could not start")
+        self.assertEqual(result.reason, "CPU sandbox unavailable: setup preflight could not start")
         self.assertFalse(launched)
         self.assertIsNone(invocation)
 

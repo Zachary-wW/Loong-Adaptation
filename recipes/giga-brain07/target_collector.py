@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collect formal TARGET evidence for the frozen GigaBrain 0.7 A2D task.
 
-The Task wrapper runs this file inside its bubblewrap sandbox on the bound GPU allocation:
+Task runs this file on the bound GPU allocation. Example paths for Bubblewrap:
 
     python -I -B /inputs/collector.py \
         --snapshot /inputs/snapshot \
@@ -666,7 +666,7 @@ def _split_native_arguments(
     return arguments
 
 
-def _native_a2d_threads(contract: dict[str, Any]) -> dict[str, str]:
+def _split_thread_environment(contract: dict[str, Any]) -> dict[str, str]:
     env = _cpu_thread_environment(contract)
     return {**env, "OPENBLAS_NUM_THREADS": env["OMP_NUM_THREADS"],
             "NUMEXPR_NUM_THREADS": env["OMP_NUM_THREADS"]}
@@ -677,7 +677,7 @@ def _native_context(
 ) -> _NativeContext:
     split = _split_layout(snapshot)
     options = _split_launch_options(contract, snapshot) if split else {}
-    thread_env = _native_a2d_threads(contract) if options else _cpu_thread_environment(contract)
+    thread_env = _split_thread_environment(contract) if split else _cpu_thread_environment(contract)
     if split:
         sys.path[:0] = [path for path in _native_import_paths(contract) if path not in sys.path]
         if options:
@@ -768,10 +768,18 @@ def _split_model_identity(contract: dict[str, Any], snapshot: Path, context: _Na
             or not adapter_path.is_relative_to(package)):
         raise CollectorError("registered split TARGET adapter is outside the candidate model package")
 
+    # This is the same builder called by the native Trainer before wrapping.
+    model = context.trainer._build_model()
+    if type(model) is not adapter:
+        raise CollectorError("split TARGET Trainer did not build the registered adapter")
+    instance = getattr(model, "policy", model)
+    if not isinstance(instance, context.torch.nn.Module):
+        raise CollectorError("split TARGET adapter did not build a torch policy")
+    policy = type(instance)
     resolve_policy = getattr(module, "_import_native_policy", None)
-    policy = resolve_policy() if callable(resolve_policy) else getattr(module, "GigaBrain07Policy", None)
-    if not isinstance(policy, type) or not issubclass(policy, context.torch.nn.Module):
-        raise CollectorError("split TARGET adapter did not resolve a torch policy class")
+    expected = resolve_policy() if callable(resolve_policy) else getattr(module, "GigaBrain07Policy", None)
+    if policy is not expected:
+        raise CollectorError("split TARGET adapter built a different policy from its declared class")
 
     policy_module = sys.modules.get(policy.__module__)
     source = getattr(policy_module, "__file__", None)
@@ -1025,8 +1033,10 @@ def _training_environment(
             f"GPU allocation has {len(devices)} devices for world_size {world_size}"
         )
 
+    split = _split_layout(snapshot)
+    thread_env = _split_thread_environment(contract) if split else _cpu_thread_environment(contract)
     env = {
-        **_cpu_thread_environment(contract),
+        **thread_env,
         # Triton's CUDA backend shells out to ptxas at JIT time.  Keep the
         # standard CUDA/NVIDIA tool locations on PATH so the training child can
         # find it; /usr/local/nvidia/bin is harmless when absent.
@@ -1071,7 +1081,7 @@ def _training_environment(
         "DATA_PATH": str(assets["dataset"]),
         "NORM_STATS_PATH": str(assets["norm_stats"]),
     }
-    if _split_layout(snapshot):
+    if split:
         allocator = contract.get("base_launch", {}).get("env", {}).get("PYTORCH_CUDA_ALLOC_CONF")
         if allocator is not None:
             if allocator != "expandable_segments:True":
@@ -1079,8 +1089,6 @@ def _training_environment(
             env["PYTORCH_CUDA_ALLOC_CONF"] = allocator
         # These are BASE reference artifacts, separate from the assets resolved
         # by the live TARGET model and data builders. The rank hashes the mounts.
-        if _split_launch_options(contract, snapshot):
-            env.update(_native_a2d_threads(contract))
         _native_import_paths(contract)
         env[SPLIT_REFERENCE_ASSETS_ENV] = json.dumps({
             key: entry["path"] for key, entry in _assets(contract).items()

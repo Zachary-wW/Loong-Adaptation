@@ -51,21 +51,21 @@ class CpuSandbox:
                 "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
                 "--symlink", "usr/lib64", "/lib64", "--dev", "/dev", "--tmpfs", "/tmp"]
 
-    def _probe_namespaces(self, base_args: list[str], cwd: Path, deadline: float) -> None:
+    def _probe_setup(self, launch_args: list[str], cwd: Path, deadline: float) -> None:
         timeout = min(deadline - time.monotonic(), 5)
         if timeout <= 0:
             raise CpuSandboxUnavailable("fixture wall-time budget exhausted before CPU sandbox preflight")
-        argv = [*base_args, "--chdir", "/", "--clearenv", "--", "/usr/bin/true"]
+        argv = [*launch_args, "--", "/usr/bin/true"]
         try:
             probe = subprocess.run(argv, cwd=cwd, env={}, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                    timeout=timeout, start_new_session=True)
         except subprocess.TimeoutExpired:
-            raise CpuSandboxUnavailable("CPU sandbox unavailable: namespace preflight timed out") from None
+            raise CpuSandboxUnavailable("CPU sandbox unavailable: setup preflight timed out") from None
         except OSError:
-            raise CpuSandboxUnavailable("CPU sandbox unavailable: namespace preflight could not start") from None
+            raise CpuSandboxUnavailable("CPU sandbox unavailable: setup preflight could not start") from None
         if probe.returncode:
-            raise CpuSandboxUnavailable(f"CPU sandbox unavailable: namespace preflight exited {probe.returncode}")
+            raise CpuSandboxUnavailable(f"CPU sandbox unavailable: setup preflight exited {probe.returncode}")
 
     def command(self, python: str, collector: Path, snapshot: Path, contract: Path, output: Path,
                 assets: list[Path], check_args: list[str], *,
@@ -75,8 +75,7 @@ class CpuSandbox:
             # This layout deliberately admits only system Python, no host venv or devices.
             require(Path(python).is_relative_to("/usr/bin") and Path(python).resolve().is_relative_to("/usr/bin"),
                     "isolated CPU TARGET requires system Python under /usr/bin")
-            base_args = self._sandbox_base_args()
-            argv = [*base_args,
+            argv = [*self._sandbox_base_args(),
                     "--ro-bind", str(snapshot), "/inputs/snapshot", "--ro-bind", str(collector), "/inputs/collector.py",
                     "--ro-bind", str(contract), "/inputs/task.yaml", "--bind", str(output), "/output", "--chdir", "/output",
                     "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
@@ -92,6 +91,6 @@ class CpuSandbox:
         except (TaskError, OSError) as exc:
             raise CpuSandboxUnavailable(str(exc)) from exc
         if probe_deadline is not None:
-            self._probe_namespaces(base_args, output, probe_deadline)
+            self._probe_setup(argv, output, probe_deadline)
         return [*argv, "--", python, "-I", "-B", "/inputs/collector.py", "--snapshot", "/inputs/snapshot",
                 "--output-dir", "/output", "--contract", "/inputs/task.yaml", *check_args]

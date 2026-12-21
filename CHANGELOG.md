@@ -8,9 +8,9 @@
 
 - GigaBrain 0.7 配方新增显式选项 `--explicit-next-token-prediction`。仅当原生 `models` 只含指向 owner checkpoint 的 `pretrained`，且该 checkpoint 的 `config.json` 已以布尔值启用 next-token prediction 时，精度和性能计划才写入该键，以触发原生 Trainer 重建和权重共享。审计记录配置摘要、覆盖和原因。额外构建会消耗初始化 RNG，使用派生计划前须重新确认输入、采样、绑定并通过 Prepare 生成新冻结。见 [BASE 配方](recipes/giga-brain07/BASE.md#plan-a-native-rebuild-for-shared-weights)。
 
-- GigaBrain 0.7 split Trainer 通过单文件采集包记录实际训练样本、同步 backward 标量和已完成的 optimizer 更新。升级时用 `package_target_collector.py` 生成新的单文件采集包，并用新文件及其 SHA-256 重新绑定 TARGET collector。旧布局继续使用候选 launcher 和原生 rank 观测接口。CPU 回归覆盖打包、启动参数和观测逻辑。真实 GPU 训练、正式隔离和独立 Judge 验收仍需实跑验证。
+- GigaBrain 0.7 split Trainer 在 Functional 中实际构建模型并核对策略实例。通过单文件采集包记录实际训练样本、同步 backward 标量和已完成的 optimizer 更新。升级时用 `package_target_collector.py` 生成新的单文件采集包，并用新文件及其 SHA-256 重新绑定 TARGET collector。旧布局继续使用候选 launcher 和原生 rank 观测接口。CPU 回归覆盖打包、启动参数和观测逻辑。真实 GPU 训练、正式隔离和独立 Judge 验收仍需实跑验证。
 
-- 显式配置 CPU fixture sandbox 时，Judge 使用既有隔离参数预检 Linux namespace。预检与 collector 共用原有墙钟预算，隔离环境不可用时返回 `CPU sandbox unavailable`。
+- 显式配置 CPU fixture sandbox 时，Judge 使用既有隔离参数预检 Linux namespace 和采集器的实际挂载。预检与 collector 共用原有墙钟预算，隔离环境不可用时返回 `CPU sandbox unavailable`。
 
 - 支持核对失败与最终快照、归纳排查动作草稿、按复核摘要批量导入训练样本，并从回归通过的策略生成可审阅的训练 Skill 补丁。默认离线运行。
 

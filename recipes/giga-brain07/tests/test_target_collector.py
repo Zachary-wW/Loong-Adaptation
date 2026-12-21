@@ -189,6 +189,8 @@ class TargetCollectorMappingTest(unittest.TestCase):
                 ])
                 self.assertEqual(_flag_value(cmd, "--nproc-per-node"), str(world_size))
                 self.assertEqual(env["CUDA_VISIBLE_DEVICES"], ",".join(devices))
+                self.assertEqual(env["OPENBLAS_NUM_THREADS"], "2")
+                self.assertEqual(env["NUMEXPR_NUM_THREADS"], "2")
                 self.assertNotIn(str(self.root / A2D_EXAMPLE), cmd)
                 self.assertEqual(_flag_value(cmd, "--train-iters"), "30")
                 self.assertEqual(_flag_value(cmd, "--lr-decay-iters"), "300")
@@ -310,6 +312,9 @@ class TargetCollectorMappingTest(unittest.TestCase):
         trainer.data_cfg = GigaBrain07DataConfig()
         trainer.ctx = None
         trainer.dataloaders = {}
+        model = adapter()
+        model.policy = module.GigaBrain07Policy()
+        trainer._build_model = mock.Mock(return_value=model)
         trainer._build_dataloaders = mock.Mock(return_value={"vla": SimpleNamespace(
             dataset=type("LeRobotV3Dataset", (), {})(),
         )})
@@ -322,10 +327,15 @@ class TargetCollectorMappingTest(unittest.TestCase):
             "build_model_trainer": mock.Mock(return_value=trainer),
         }
         argv = sys.argv
-        with mock.patch.object(collector, "_bootstrap", return_value=modules), mock.patch.dict(
+        with mock.patch.object(collector, "_bootstrap", return_value=modules) as bootstrap, mock.patch.dict(
             sys.modules, {name: module}
         ):
             collector._functional(self.contract, self.root, self.output)
+        self.assertEqual(bootstrap.call_args.args[1], {
+            "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2",
+            "OPENBLAS_NUM_THREADS": "2", "NUMEXPR_NUM_THREADS": "2",
+        })
+        trainer._build_model.assert_called_once_with()
         self.assertIs(sys.argv, argv)
         modules["build_model_trainer"].assert_called_once_with("torch")
         trainer._build_dataloaders.assert_called_once_with()
@@ -375,6 +385,7 @@ class TargetCollectorMappingTest(unittest.TestCase):
             return {"vla": loader}
 
         trainer._build_dataloaders = mock.Mock(side_effect=build_loader)
+        trainer._build_model = mock.Mock(return_value=module.GigaBrain07Policy())
         modules = {
             "torch": torch, "MODEL_REGISTRY": {"giga_brain07": module.GigaBrain07Policy},
             "auto_import": mock.Mock(), "set_seed": mock.Mock(),
@@ -416,6 +427,7 @@ class TargetCollectorMappingTest(unittest.TestCase):
         self.assertFalse((self.output / "drift" / "samples.json").exists())
         trainer._build_dataloaders.assert_called_once_with()
         modules["set_seed"].assert_called_once_with(6666, False)
+        trainer._build_model.assert_called_once_with()
 
     def test_split_functional_accepts_actual_adapter_and_bound_lazy_native_policy(self):
         name = "loongforge.models.embodied.giga_brain07.modeling_giga_brain07"
@@ -435,14 +447,18 @@ class TargetCollectorMappingTest(unittest.TestCase):
         policy = type("GigaBrain07Policy", (module_base,), {"__module__": native_name})
         native_module.GigaBrain07Policy = policy
         adapter_module._import_native_policy = lambda: policy
+        adapter = type("GigaBrain07Model", (module_base,), {"__module__": name})
+        model = adapter()
+        model.policy = policy()
         context = SimpleNamespace(
-            registry=type("GigaBrain07Model", (module_base,), {"__module__": name}),
+            registry=adapter,
             torch=SimpleNamespace(nn=SimpleNamespace(Module=module_base)),
             model_cfg=type("GigaBrain07ModelConfig", (), {})(),
             loader=SimpleNamespace(dataset=type("LeRobotV3Dataset", (), {})()),
             trainer=type("FinetuneTrainer", (), {})(),
             split_layout=True,
         )
+        context.trainer._build_model = mock.Mock(return_value=model)
         self.contract["base_paths"] = [{
             "path": str(native_root), "sha256": target_capture._fingerprint(native_root),
         }]
@@ -453,6 +469,12 @@ class TargetCollectorMappingTest(unittest.TestCase):
             observed = json.loads((self.output / "functional.json").read_text())
             self.assertEqual(observed["registry"], "GigaBrain07Model")
             self.assertEqual(observed["model"], "GigaBrain07Policy")
+            context.trainer._build_model.assert_called_once_with()
+            model.policy = module_base()
+            with self.assertRaisesRegex(collector.CollectorError, "built a different policy"):
+                collector._functional(self.contract, self.root, self.output / "bad-model")
+            self.assertFalse((self.output / "bad-model" / "functional.json").exists())
+            model.policy = policy()
             native_path.write_text("# changed native policy\n")
             with self.assertRaisesRegex(collector.CollectorError, "source fingerprint differs"):
                 collector._functional(self.contract, self.root, self.output)
