@@ -21,7 +21,7 @@ def package(output: Path) -> None:
     root = Path(__file__).resolve().parent
     with ZipFile(output, "x") as archive:
         archive.writestr(ZipInfo("__main__.py"), MAIN)
-        for name in ("split_target.py", "target_capture.py", "target_collector.py"):
+        for name in ("native_roots.py", "split_target.py", "target_capture.py", "target_collector.py"):
             archive.writestr(ZipInfo(name), (root / name).read_bytes())
 
 

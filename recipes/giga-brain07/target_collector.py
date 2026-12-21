@@ -20,6 +20,7 @@ the collector (the Task wrapper writes ``invocation.json`` itself).
 from __future__ import annotations
 
 import argparse
+import ast
 import copy
 import json
 import math
@@ -34,6 +35,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from zipimport import zipimporter
+
+from native_roots import NATIVE_ROOT_ASSETS, bound_native_roots
 
 # ---------------------------------------------------------------------------
 # Import-time environment isolation
@@ -92,7 +95,7 @@ SAMPLE_ID_RE = re.compile(r"^episode:-?\d+:frame:-?\d+$")
 TARGET_OBSERVATION_ENV = "MODELADAPTER_TARGET_OBSERVATION_DIR"
 TARGET_OBSERVATION_DIRNAME = "target-observations"
 SPLIT_REFERENCE_ASSETS_ENV = "MODELADAPTER_GIGA07_REFERENCE_ASSETS"
-SPLIT_REFERENCE_ASSETS = frozenset({"approved_config", "config", "probe"})
+SPLIT_REFERENCE_ASSETS = frozenset({"approved_config", "config", "probe"}) | NATIVE_ROOT_ASSETS
 
 ACTION_HORIZON = 50
 ACTION_DIM = 32
@@ -234,6 +237,19 @@ def _asset_paths(contract: dict[str, Any]) -> dict[str, Path]:
         if not path.exists():
             raise CollectorError(f"contract.assets.{key}.path does not exist: {path}")
         paths[key] = path
+    return paths
+
+
+def _native_import_paths(contract: dict[str, Any]) -> list[str]:
+    from target_capture import _fingerprint
+
+    paths = []
+    for name, binding in bound_native_roots(contract).items():
+        path = Path(binding["path"])
+        if (not path.is_absolute() or path.resolve() != path or not path.is_dir()
+                or _fingerprint(path) != binding["sha256"]):
+            raise CollectorError(f"invalid native source binding for {name}: {path}")
+        paths.append(str(path))
     return paths
 
 
@@ -610,11 +626,44 @@ def _native_arguments(
 
 
 def _uses_native_a2d(contract: dict[str, Any], snapshot: Path) -> bool:
-    if _training(contract)["world_size"] != 1:
-        return False
     # Both the dataset module and launcher predate the typed CLI bindings.
     marker = snapshot.resolve() / NATIVE_A2D_CAPABILITY
-    return marker.is_file() and marker.resolve() == marker and _split_layout(snapshot)
+    enabled = marker.is_file() and marker.resolve() == marker and _split_layout(snapshot)
+    if enabled and _training(contract)["world_size"] != 1:
+        raise CollectorError("native A2D CLI v1 supports exactly one rank")
+    return enabled
+
+
+def _frozen_typed_a2d(snapshot: Path) -> bool:
+    # The frozen pre-marker candidate provides typed paths without CLI bindings.
+    schema = snapshot / "loongforge/data/embodied/giga_brain07/data_configuration_giga_brain07.py"
+    if not schema.is_file():
+        return False
+    return any(
+        isinstance(node, ast.ClassDef) and node.name == "GigaBrain07DataConfig"
+        and any(isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name)
+                and field.target.id == "dataset_path" for field in node.body)
+        for node in ast.parse(schema.read_bytes(), filename=str(schema)).body
+    )
+
+
+def _split_launch_options(contract: dict[str, Any], snapshot: Path) -> dict[str, Any]:
+    if _uses_native_a2d(contract, snapshot):
+        return {"native_a2d": True}
+    if _frozen_typed_a2d(snapshot):
+        return {"native_a2d": True, "lr_decay_style": "warmup_cosine"}
+    return {}
+
+
+def _split_native_arguments(
+    contract: dict[str, Any], output: Path, options: dict[str, Any],
+) -> list[str]:
+    arguments = _native_arguments(contract, output, split_layout=True, **options)
+    if options.get("native_a2d") and options.get("lr_decay_style") == "warmup_cosine":
+        assets = _asset_paths(contract)
+        arguments.extend((f"data.dataset_path={assets['dataset']}",
+                          f"data.tokenizer_model_path={assets['tokenizer']}"))
+    return arguments
 
 
 def _native_a2d_threads(contract: dict[str, Any]) -> dict[str, str]:
@@ -626,14 +675,18 @@ def _native_a2d_threads(contract: dict[str, Any]) -> dict[str, str]:
 def _native_context(
     contract: dict[str, Any], snapshot: Path, work_dir: Path, **native_options: Any
 ) -> _NativeContext:
-    native_a2d = _uses_native_a2d(contract, snapshot)
-    thread_env = _native_a2d_threads(contract) if native_a2d else _cpu_thread_environment(contract)
+    split = _split_layout(snapshot)
+    options = _split_launch_options(contract, snapshot) if split else {}
+    thread_env = _native_a2d_threads(contract) if options else _cpu_thread_environment(contract)
+    if split:
+        sys.path[:0] = [path for path in _native_import_paths(contract) if path not in sys.path]
+        if options:
+            options["steps"] = _training(contract)["steps"]
+        arguments = _split_native_arguments(contract, work_dir, {**options, **native_options})
+    else:
+        arguments = _native_arguments(contract, work_dir, **native_options)
     modules = _bootstrap(snapshot, thread_env)
     work_dir.mkdir(parents=True, exist_ok=True)
-    split = _split_layout(snapshot)
-    if native_a2d:
-        native_options = {"steps": _training(contract)["steps"], "native_a2d": True, **native_options}
-    arguments = _native_arguments(contract, work_dir, split_layout=split, **native_options)
 
     previous = sys.argv
     try:
@@ -1021,8 +1074,9 @@ def _training_environment(
     if _split_layout(snapshot):
         # These are BASE reference artifacts, separate from the assets resolved
         # by the live TARGET model and data builders. The rank hashes the mounts.
-        if _uses_native_a2d(contract, snapshot):
+        if _split_launch_options(contract, snapshot):
             env.update(_native_a2d_threads(contract))
+        _native_import_paths(contract)
         env[SPLIT_REFERENCE_ASSETS_ENV] = json.dumps({
             key: entry["path"] for key, entry in _assets(contract).items()
             if key in SPLIT_REFERENCE_ASSETS
@@ -1481,18 +1535,19 @@ def _training_command(
         # entry and its capture dependency under that same protected digest.
         if not isinstance(__loader__, zipimporter):
             raise CollectorError("split TARGET requires a collector built by package_target_collector.py")
-        native_a2d = _uses_native_a2d(contract, snapshot)
-        native = _native_arguments(
-            contract, output / "train", split_layout=True,
-            steps=_training(contract)["steps"], native_a2d=native_a2d,
+        options = _split_launch_options(contract, snapshot)
+        native = _split_native_arguments(
+            contract, output / "train", {"steps": _training(contract)["steps"], **options},
         )
-        checkpoint = ["--fresh-checkpoint", str(_asset_paths(contract)["checkpoint"])] if native_a2d else []
+        checkpoint = (["--fresh-checkpoint", str(_asset_paths(contract)["checkpoint"])]
+                      if options else [])
+        scheduler = ["--warmup-cosine"] if options.get("lr_decay_style") == "warmup_cosine" else []
         return [
             sys.executable, "-I", "-B", "-m", "torch.distributed.run",
             "--rdzv-backend", "static", "--master-addr", "127.0.0.1",
             "--nproc-per-node", str(len(devices)), "--no-python",
             sys.executable, "-I", "-B", str(Path(__loader__.archive).resolve()), "--split-worker",
-            *checkpoint, str(entry), *native,
+            *scheduler, *checkpoint, str(entry), *native,
         ]
     script = snapshot.resolve() / "examples/embodied/giga_brain07/run_giga_brain07_a2d_finetune.sh"
     if not script.is_file():
@@ -1503,6 +1558,7 @@ def _training_command(
 def _numerics(contract: dict[str, Any], snapshot: Path, output: Path) -> None:
     training = _training(contract)
     world_size = _integer(training.get("world_size"), "training.world_size", minimum=1)
+    _uses_native_a2d(contract, snapshot)
     devices = _gpu_devices(world_size)
     (output / "train").mkdir(parents=True, exist_ok=True)
     command = _training_command(contract, snapshot, output, devices)

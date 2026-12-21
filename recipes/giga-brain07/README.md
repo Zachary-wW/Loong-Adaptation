@@ -170,3 +170,11 @@ Docker 同步树 `4a96eec82077019d4e4791abd738392622e33a99` 上，原生参考�
 - 同一训练口径下，每个必选 `(step, rank)` 的未舍入 `total_loss` 要满足 `abs(target_total_loss - base_total_loss) < 0.01`。等于 `0.01` 不通过。BASE 与 TARGET 都必须覆盖契约中的全部 step 和 rank，重复行或缺失行均不通过。`metrics.jsonl` 的每行使用 `{"step": ..., "rank": ..., "metrics": {"total_loss": ...}}`。LR 和梯度范数只用于排障，不要求逐位相同或重复 BASE。
 - 经授权后才真跑。用实际训练环境完成 CUDA 工具链预检，并保存每次启动前的 GPU UUID、显存、利用率、计算进程及作业记录。非零已用显存不单独阻塞，仍检查可用显存和计算占用。`allocated_gpu_hours` 是 GPU 数乘进程墙钟时间，不是 GPU 忙碌时间。
 - 正例发布后先运行 `verify`。在隔离任务和产物副本上修改一项实际绑定的输入，核对 `verify` 退出 `2` 并报告 `immutable input changed`。不要改共享资产或正例目录；需要额外训练时先核对批准的预算。保留本次冻结与负例检查的独立日志。
+
+The split TARGET collector imports the native model, dataset, loss, and
+trainer dependencies from four explicit recipe assets. Fresh contracts bind
+`native-giga-models`, `native-giga-datasets`, `native-giga-brain-0`, and
+`native-giga-train` to the same paths and fingerprints as their BASE sources.
+Run the packaged collector with `python -IB` and mount those assets read-only.
+The `native-a2d-cli-v1` launcher and collector support one rank. A contract
+requesting multiple ranks for that candidate fails before worker launch.

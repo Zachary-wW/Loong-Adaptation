@@ -15,11 +15,12 @@ from dataclasses import fields, is_dataclass
 from functools import wraps
 from pathlib import Path
 
+from native_roots import NATIVE_ROOT_ASSETS
 from target_capture import (OBSERVATION_ENV, TargetCapture, TargetCaptureError,
                             _env_integer, _integer, batch_sample_ids)
 
 REFERENCE_ASSETS_ENV = "MODELADAPTER_GIGA07_REFERENCE_ASSETS"
-REFERENCE_ASSETS = frozenset({"approved_config", "config", "probe"})
+REFERENCE_ASSETS = frozenset({"approved_config", "config", "probe"}) | NATIVE_ROOT_ASSETS
 
 
 def _require(condition, message):
@@ -325,6 +326,9 @@ def _run_native(entry, argv, torch, ranks, references, output, lr_decay_style, o
 def main(argv=None, *, lr_decay_style="giga_warmup_cosine", observe_update=None,
          fresh_checkpoint_path=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--warmup-cosine"]:
+        lr_decay_style = "warmup_cosine"
+        argv = argv[1:]
     if argv[:1] == ["--fresh-checkpoint"]:
         _require(len(argv) >= 3 and fresh_checkpoint_path is None and Path(argv[1]).is_absolute(),
                  "split TARGET requires an absolute reviewed checkpoint path")
@@ -341,6 +345,9 @@ def main(argv=None, *, lr_decay_style="giga_warmup_cosine", observe_update=None,
     references = json.loads(os.environ.get(REFERENCE_ASSETS_ENV, "{}"))
     _require(isinstance(references, dict) and references.keys() <= REFERENCE_ASSETS,
              "unexpected TARGET reference assets")
+    native = NATIVE_ROOT_ASSETS & references.keys()
+    _require(not native or native == NATIVE_ROOT_ASSETS, "incomplete TARGET native roots")
+    sys.path[:0] = [references[key] for key in sorted(native)]
 
     import torch
 

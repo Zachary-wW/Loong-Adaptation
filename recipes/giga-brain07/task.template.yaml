@@ -68,6 +68,18 @@ assets:
   probe:
     path: null
     version: null
+  native-giga-models:
+    path: null
+    version: null
+  native-giga-datasets:
+    path: null
+    version: null
+  native-giga-brain-0:
+    path: null
+    version: null
+  native-giga-train:
+    path: null
+    version: null
 
 base_launch:
   entrypoint: null

@@ -632,6 +632,9 @@ cuda = SimpleNamespace(is_available=lambda: False)
                 "{output_dir}",
             ],
         )
+        pinned = {Path(item["path"]).name: item for item in task["base_paths"]}
+        for name in ("giga-models", "giga-datasets", "giga-brain-0", "giga-train"):
+            self.assertEqual(task["assets"][f"native-{name}"], pinned[name])
         self.assertEqual(TEMPLATE.read_bytes(), template_before)
         template = yaml.safe_load(template_before)
         self.assertEqual(template.keys(), task.keys())

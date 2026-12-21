@@ -38,6 +38,7 @@ def _load_module(name: str, path: Path):
 
 sys.path.insert(0, str(MODULE_PATH.parent))
 try:
+    import native_roots
     import split_target  # Imported by the collector's single-rank data check.
     import target_capture
 finally:
@@ -163,6 +164,11 @@ class TargetCollectorMappingTest(unittest.TestCase):
                     "activation_class_names": ["Gemma2DecoderLayerWithExpert__##__26"],
                 }}))
                 devices = ["3", "5"][:world_size]
+                if world_size == 2:
+                    with self.assertRaisesRegex(collector.CollectorError, "supports exactly one rank"):
+                        collector._numerics(contract, self.root, self.output / "rejected")
+                    self.assertFalse((self.output / "rejected").exists())
+                    (self.root / collector.NATIVE_A2D_CAPABILITY).unlink()
                 with (
                     mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": ",".join(devices)}),
                     mock.patch.object(collector, "__loader__", zipimporter(str(mounted))),
@@ -200,6 +206,28 @@ class TargetCollectorMappingTest(unittest.TestCase):
                     self.assertIn(f"data.data_path={assets['dataset']}", cmd)
                     self.assertIn(f"model.pretrained={assets['checkpoint']}", cmd)
                     self.assertEqual(patterns, [f"paligemma_with_expert.layers.{i}" for i in range(26)])
+
+    def test_native_roots_are_explicit_and_match_frozen_base_bindings(self):
+        pinned = []
+        for name in ("shims", *native_roots.NATIVE_ROOT_NAMES):
+            path = self.root.resolve() / name
+            path.mkdir()
+            (path / "source.py").write_text("# frozen input\n")
+            pinned.append({"path": str(path), "sha256": target_capture._fingerprint(path)})
+        self.contract["base_paths"] = pinned
+        self.assertEqual(collector._native_import_paths(self.contract), [])
+        native = native_roots.native_root_bindings(pinned)
+        self.contract["assets"].update(native)
+        self.assertEqual(set(collector._native_import_paths(self.contract)),
+                         {binding["path"] for binding in pinned[1:]})
+        key = "native-giga-models"
+        self.contract["assets"][key]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "must match the bound BASE"):
+            collector._native_import_paths(self.contract)
+        self.contract["assets"][key]["sha256"] = pinned[1]["sha256"]
+        (Path(native[key]["path"]) / "source.py").write_text("# changed input\n")
+        with self.assertRaisesRegex(collector.CollectorError, "invalid native source binding"):
+            collector._native_import_paths(self.contract)
 
     def test_current_example_matches_trusted_native_arguments_on_cpu(self):
         candidate = os.environ.get("M01_CURRENT_CANDIDATE")
@@ -511,7 +539,7 @@ class TargetCollectorMappingTest(unittest.TestCase):
             mock.patch.object(collector, "_split_layout", side_effect=RuntimeError("stop before native imports")),
         ):
             with self.assertRaisesRegex(RuntimeError, "stop before native imports"):
-                collector._native_context(self.contract, self.root, self.output)
+                collector._bootstrap(self.root, collector._cpu_thread_environment(self.contract))
             self.assertEqual(
                 tuple(os.environ.get(key) for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS")),
                 ("2", "2"),
