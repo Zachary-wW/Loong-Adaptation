@@ -212,8 +212,8 @@ class Clawo:
                 try:
                     return self._exchange(channel, message)
                 except ConnectionError:
-                    # The owner can exit between connect and accept. Only reads
-                    # may use the store after losing an in-flight response.
+                    # Only reads may fall back to the offline store. Handoff
+                    # retries must return to the live owner's event check.
                     if live or op not in ("state", "evidence"):
                         raise
                     return self._launch(message)

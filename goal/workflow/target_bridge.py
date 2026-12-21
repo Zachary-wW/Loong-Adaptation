@@ -82,7 +82,9 @@ def provisioning(path):
 def configure(value):
     """Validate and freeze the bridge configuration before any Clawo submission."""
     fields(value, "target_bridge", ("argv", "provisioning", "evidence_root"),
-           ("files", "timeout_seconds", "transport"))
+           ("files", "timeout_seconds", "transport", "protocol"))
+    protocol = value.get("protocol", "1")
+    require(protocol in ("1", "2"), "unsupported TARGET bridge protocol")
     transport = value.get("transport", "path")
     require(transport in ("path", "stdio"), "invalid target bridge transport")
     executable, files = _command(value["argv"], value.get("files", []))
@@ -95,7 +97,7 @@ def configure(value):
     timeout = integer(value.get("timeout_seconds", 30),
                       "target_bridge.timeout_seconds", 1)
     result = {
-        "protocol": PROTOCOL,
+        "protocol": protocol,
         "transport": transport,
         "argv": value["argv"],
         "files": files,
@@ -114,6 +116,7 @@ def verify(binding):
     value = binding.get("target_bridge")
     require(isinstance(value, dict), "formal Workflow lacks a trusted TARGET bridge")
     normalized = configure({
+        "protocol": value.get("protocol"),
         "argv": value.get("argv"),
         "transport": value.get("transport"),
         "files": list((value.get("files") or {}).keys()),

@@ -39,6 +39,24 @@ class PlacementTests(unittest.TestCase):
         return capture(self.workspace, self.snapshots, self.before,
                        self.contract["write_paths"], contract=self.contract)
 
+    def test_registration_value_only_allows_the_declared_enum_literal(self):
+        original = (self.workspace / "catalog.py").read_text()
+        plan = self.contract["placement"]
+        self.write("catalog.py", original + "NEW_MODEL = 'NewModelV2'")
+        with self.assertRaisesRegex(Blocked, "non-registration"):
+            self.capture()
+        plan["registration_value"] = "NewModelV2"
+        placement.validate_plan(self.contract)
+        self.capture()
+        for assignment in ["NEW_MODEL = 'new_model'", "OTHER = 'NewModelV2'",
+                           "NEW_MODEL = factory()", "NEW_MODEL = 'NewModelV3'"]:
+            self.write("catalog.py", original + assignment)
+            with self.assertRaisesRegex(Blocked, "non-registration"):
+                self.capture()
+        plan["registration_value"] = "invalid/name"
+        with self.assertRaisesRegex(TaskError, "registration_value"):
+            placement.validate_plan(self.contract)
+
     def test_valid_package_and_lazy_registration(self):
         self.write("data/builder.py", "class Samples(Dataset): pass")
         self.write("configs/settings.yaml", "name: new_model")
