@@ -95,6 +95,8 @@ python3 -B -m unittest -v \
   tests.workflow.test_workflow_target.TargetWorkflowTests.test_stale_candidate_response_is_rejected
 ```
 
+[GigaBrain CPU 短测](../tests/workflow/gigabrain-cpu-smoke.md)可选接入真实 Codex，观察依赖准备、Clawo 回修和报告导出。默认的自动化套件使用确定性替身。
+
 ## 故障排查
 
 | 现象 | 处理 |
