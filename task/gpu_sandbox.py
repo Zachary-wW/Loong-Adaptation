@@ -1,10 +1,4 @@
-"""Run one owner-reviewed TARGET collector with an explicit GPU allocation.
-
-The sandbox is intentionally a launcher, not an attestation.  The Task layer
-still owns the frozen inputs, the GPU guard and the published evidence; this
-module only turns those bindings into a bubblewrap command whose mount and
-device set is small enough to audit.
-"""
+"""Bind the operator's GPU isolation executable and build its collector command."""
 
 import os
 import re
@@ -81,56 +75,53 @@ def _python_bindings(python: Path) -> list[Path]:
     return [resolved]
 
 
+LAUNCHER = "launcher-v1"
+
+
+def sandbox_protocol(value: dict) -> str | None:
+    fields(value, "GPU sandbox", ("path", "sha256"), ("protocol",))
+    if "protocol" in value:
+        require(value["protocol"] == LAUNCHER, "unsupported GPU sandbox protocol")
+    return value.get("protocol")
+
+
 @dataclass(frozen=True)
 class GpuSandbox:
-    """A pinned bubblewrap binary and the one-GPU command it builds."""
+    """An omitted protocol preserves the original Bubblewrap binding."""
 
     executable: Path
     digest: str
+    protocol: str | None = None
 
     @classmethod
     def bind(cls, value: dict) -> "GpuSandbox":
-        fields(value, "GPU sandbox", ("path", "sha256"))
-        path = Path(text(value["path"], "GPU sandbox path"))
-        digest = _digest(value["sha256"], "GPU sandbox sha256")
-        # The same test escape hatch used by the CPU isolation tests.  A
-        # production binding always comes from the protected target JSON.
-        override = os.environ.get("MODELADAPTER_TEST_BWRAP")
-        if override:
-            path = Path(override)
-            require(path.is_absolute(), "MODELADAPTER_TEST_BWRAP must be an absolute path")
-            digest = sha256_file(path)
-        else:
-            path = _canonical_file(path, "GPU sandbox")
-        return cls(path, digest)
+        protocol = sandbox_protocol(value)
+        path = _canonical_file(Path(text(value["path"], "GPU sandbox path")), "GPU sandbox")
+        return cls(path, _digest(value["sha256"], "GPU sandbox sha256"), protocol)
+
+    def record(self) -> dict:
+        result = {"path": str(self.executable), "sha256": self.digest}
+        if self.protocol is not None:
+            result["protocol"] = self.protocol
+        return result
 
     def verify(self) -> None:
-        override = os.environ.get("MODELADAPTER_TEST_BWRAP")
-        testing = False
-        if override:
-            try:
-                testing = Path(override).resolve(strict=True) == self.executable.resolve(strict=True)
-            except OSError:
-                testing = False
-        if not testing:
-            for path in self.executable.parents:
-                info = path.lstat()
-                # A world-writable sticky directory such as /tmp prevents other
-                # users from replacing the private owner-only directory beneath it.
-                # Every other ancestor must be owner-rooted and non-writable.
-                writable = info.st_mode & 0o022
-                require(stat.S_ISDIR(info.st_mode) and info.st_uid in (0, os.geteuid())
-                        and (not writable or info.st_mode & stat.S_ISVTX),
-                        f"unprotected bubblewrap path: {path}")
+        for path in self.executable.parents:
+            info = path.lstat()
+            # A sticky temporary root can contain the operator's private directory.
+            writable = info.st_mode & 0o022
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid in (0, os.geteuid())
+                    and (not writable or info.st_mode & stat.S_ISVTX),
+                    f"unprotected GPU sandbox path: {path}")
         info = self.executable.lstat()
         require(stat.S_ISREG(info.st_mode) and info.st_uid in (0, os.geteuid())
                 and info.st_nlink == 1 and not info.st_mode & 0o6022
                 and os.access(self.executable, os.X_OK)
                 and sha256_file(self.executable) == self.digest,
-                "bubblewrap executable changed or is not safe to run")
+                "GPU sandbox executable changed or is not safe to run")
 
     @staticmethod
-    def device_paths(gpu_devices: list[str] | tuple[str, ...]) -> list[Path]:
+    def _selectors(gpu_devices: list[str] | tuple[str, ...]) -> list[str]:
         require(isinstance(gpu_devices, (list, tuple)) and gpu_devices,
                 "GPU allocation must contain at least one device")
         canonical: list[str] = []
@@ -140,18 +131,28 @@ class GpuSandbox:
             canonical.append(str(int(value)))
         require(len(canonical) == len(set(canonical)),
                 "GPU allocation contains duplicate devices")
+        return canonical
+
+    @staticmethod
+    def device_paths(gpu_devices: list[str] | tuple[str, ...]) -> list[Path]:
         paths = []
-        for index in canonical:
+        for index in GpuSandbox._selectors(gpu_devices):
             path = DEVICE_ROOT / f"nvidia{index}"
             require(path.exists() and not path.is_symlink() and not path.is_dir(),
                     f"selected GPU device does not exist: {path}")
             paths.append(path)
         return paths
 
-    @staticmethod
-    def environment(gpu_devices: list[str] | tuple[str, ...]) -> dict[str, str]:
-        _ = GpuSandbox.device_paths(gpu_devices)
-        canonical = [str(int(value)) for value in gpu_devices]
+    def launch_environment(self, gpu_devices: list[str] | tuple[str, ...]) -> dict[str, str]:
+        env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
+        if self.protocol == LAUNCHER:
+            env["CUDA_VISIBLE_DEVICES"] = ",".join(self._selectors(gpu_devices))
+        return env
+
+    def environment(self, gpu_devices: list[str] | tuple[str, ...]) -> dict[str, str]:
+        if self.protocol == LAUNCHER:
+            return self.launch_environment(gpu_devices)
+        canonical = self._selectors(gpu_devices)
         host_library_path = [
             entry for entry in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep) if entry
         ]
@@ -176,15 +177,29 @@ class GpuSandbox:
 
     def command(self, python: str, collector: Path, snapshot: Path, contract: Path,
                 output: Path, assets: list[Path], check_args: list[str],
-                gpu_devices: list[str] | tuple[str, ...]) -> list[str]:
+                gpu_devices: list[str] | tuple[str, ...], *, gpu_uuids: tuple[str, ...] = ()) -> list[str]:
         self.verify()
         require(Path(python).is_absolute() and Path(python).is_file(),
                 "TARGET Python executable must be an absolute file")
         require(output.is_dir(), f"TARGET output directory does not exist: {output}")
         require(collector.is_file() and snapshot.is_dir() and contract.is_file(),
                 "TARGET collector, snapshot or contract is missing")
+        if self.protocol == LAUNCHER:
+            selected_values = self._selectors(gpu_devices)
+            require(len(gpu_uuids) == len(selected_values) == len(set(gpu_uuids))
+                    and all(isinstance(uid, str) and uid.startswith("GPU-") for uid in gpu_uuids),
+                    "GPU sandbox requires one UUID per selector")
+            argv = [str(self.executable), "--protocol", LAUNCHER,
+                    "--python", python, "--collector", str(collector), "--snapshot", str(snapshot),
+                    "--contract", str(contract), "--output-dir", str(output)]
+            for index, uid in zip(selected_values, gpu_uuids, strict=True):
+                argv.extend(["--gpu", index, uid])
+            for asset in sorted(set(assets)):
+                require(asset.is_absolute(), f"TARGET asset path is not absolute: {asset}")
+                argv.extend(["--asset", str(asset)])
+            return [*argv, *check_args]
+
         selected_paths = self.device_paths(gpu_devices)
-        selected_values = [str(int(value)) for value in gpu_devices]
         for path in ("/usr", "/usr/local", "/opt", "/etc/alternatives", "/sys"):
             require(Path(path).exists(), f"required GPU sandbox mount is missing: {path}")
 
@@ -217,7 +232,7 @@ class GpuSandbox:
         argv.extend(["--tmpfs", "/dev/shm"])
         for name in AUXILIARY_DEVICES:
             argv.extend(["--dev-bind-try", str(DEVICE_ROOT / name), f"/dev/{name}"])
-        for selected, value in zip(selected_paths, selected_values, strict=True):
+        for selected, value in zip(selected_paths, gpu_devices, strict=True):
             argv.extend(["--dev-bind", str(selected), f"/dev/nvidia{int(value)}"])
         for root in _python_bindings(Path(python)):
             argv.extend(["--ro-bind", str(root), str(root)])
@@ -229,8 +244,7 @@ class GpuSandbox:
             "--chdir", "/output",
             "--clearenv",
         ])
-        gpu_allocation = [str(int(value)) for value in gpu_devices]
-        for key, value in self.environment(gpu_allocation).items():
+        for key, value in self.environment(gpu_devices).items():
             argv.extend(["--setenv", key, value])
 
         reserved = tuple(Path(path) for path in

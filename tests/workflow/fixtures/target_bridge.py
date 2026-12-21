@@ -13,6 +13,7 @@ if str(REPOSITORY) not in sys.path:
     sys.path.insert(0, str(REPOSITORY))
 
 from task.schema import canonical, fields, require
+from goal.workflow.provisioning.target_bridge import _binding
 from goal.workflow.transfer import receive_snapshot, send_evidence
 from tests.target_fixture import portable_target_command
 
@@ -46,24 +47,6 @@ def state_for(request, template, scenario):
     if scenario == "budget":
         base["budget"]["gpu_seconds"] = template["gpu_seconds"]
     return base
-
-
-def binding(request, template):
-    return {
-        "schema_version": "1",
-        "task_id": request["task_id"],
-        "frozen": request["frozen"],
-        "freeze_digest": request["freeze_digest"],
-        "candidate": {"path": request["candidate"]["path"],
-                      "sha256": request["candidate"]["fingerprint"]},
-        "candidate_id": request["candidate"]["id"],
-        "collector": {"path": request["collector"]["path"],
-                      "sha256": request["collector"]["sha256"]},
-        "sandbox": template["sandbox"],
-        "gpu": template["gpu"],
-        "expected": request["expected"],
-        "repetitions": request["repetitions"],
-    }
 
 
 def main():
@@ -109,7 +92,7 @@ def main():
     if args.request == "-":
         receive_snapshot(sys.stdin.buffer, job_root / "snapshot", request["candidate"]["snapshot_digest"])
     binding_path = job_root / "binding.json"
-    publish(binding_path, binding(request, template))
+    publish(binding_path, _binding(request, template))
     evidence.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     environment = {**os.environ, **template["env"]}
     argv = portable_target_command(

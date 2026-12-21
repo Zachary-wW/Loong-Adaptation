@@ -6,6 +6,10 @@
 
 - 支持核对失败与最终快照、归纳排查动作草稿、按复核摘要批量导入训练样本，并从回归通过的策略生成可审阅的训练 Skill 补丁。默认离线运行。
 
+- 正式 TARGET 可显式绑定[部署方的隔离启动器](task/README.md#operator-launcher)。省略协议时沿用原有 Bubblewrap 绑定。`MODELADAPTER_TEST_BWRAP` 仅供 CPU 隔离测试使用，无法替换正式 GPU 启动器。
+
+- `task.resources` 只检查命令所在环境的 GPU。原来使用 `--namespace`、`--selector` 或 `--resource-key` 的调用方需先用自己的工具选择工作环境，再在其中执行[相同的探测命令](task/README.md#discover-idle-gpus)。旧参数会报错退出。
+
 - RSI 可从历史回修和最终检查回执中提取待复核案例，重放实验后为下一次运行生成独立配置。新增可选的 Codex CLI 合成题对照，需要显式启用模型调用。
 
 - 新增 [RSI 离线实验](scripts/rsi/README.md)，支持从已复核失败案例学习首项排查建议、比较候选、保留基线和重放结果。

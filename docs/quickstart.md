@@ -4,11 +4,30 @@
 
 ## 在 Codex 中开始
 
-在 Linux GPU 主机上打开 Codex，把下面的路径换成本次任务的真实绝对路径，然后粘贴提示。它会先做只读预检，在获得契约和预算批准后继续完成适配、Judge 验收和 delivery。
+先确定训练命令在哪里执行。用户可以沿用自己的机器分配和连接工具，项目无需保存连接凭据或集群配置。
+
+| Codex 在哪里运行 | 如何执行下面的命令 |
+| --- | --- |
+| 已进入 GPU 主机、容器或调度器分配的作业环境 | 直接在该环境的仓库根目录执行。 |
+| Mac 等控制端 | 通过已有 MCP、SSH 或其他获准工具，在指定的远端环境执行。每次调用都要确认目标和工作目录，避免在控制端探测 GPU 或解析远端路径。 |
+
+可用下面的只读命令核对执行位置、代码版本和可见 GPU。示例检查一张卡，实际数量以本次任务为准。多台机器可由现有工具分别调用，设备列表不能跨机器拼接。
+
+```sh
+pwd
+git rev-parse HEAD
+python3 -m task.resources --gpus 1
+```
+
+未指定显存要求时，`idle_only` 只表示观察到空闲设备。显存核对见[资源探测](../task/README.md#discover-idle-gpus)。连接中断后，先在原环境按运行标识查询作业和产物，状态不明时不要重复提交。
+
+把下方提示中的路径换成**执行环境中的绝对路径**。远程使用时，写明已配置的工具、目标和工作目录。完整的 Clawo Workflow 仍需在启动 Workflow 的环境中配置 Agent 引擎、隔离和作业管理能力。
 
 ```text
 使用 Loong-Adaptation（https://github.com/Zachary-wW/Loong-Adaptation）把这个模型接入 LoongForge。
-把仓库克隆到我指定的独立目录，准备期间不要修改原始源码和共享资产。
+执行位置：<当前 GPU 环境，或通过指定工具进入的远端目标>
+项目目录：<执行环境中的 Loong-Adaptation 仓库根目录>
+复用指定的项目目录。准备期间不要修改原始源码和共享资产。
 
 原生源码仓库：/absolute/path/to/native-model-source
 LoongForge 目标仓库：/absolute/path/to/LoongForge
@@ -63,7 +82,7 @@ training_config: /path/to/native-model-source/configs/train.yaml
 gpu_count: 8
 ```
 
-将上述输入保存为 `runs/model-input.yaml`，在新的本地运行目录中保存检查和分析结果。
+将上述输入保存为执行环境中的 `runs/model-input.yaml`，在新的运行目录中保存检查和分析结果。
 
 ```sh
 python3 -m goal inspect \

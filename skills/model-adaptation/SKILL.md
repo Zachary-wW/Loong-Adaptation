@@ -27,11 +27,19 @@ when shortening the window. Separate deterministic loss checks from timing
 comparisons with native loader settings. Report missing or unsupported
 settings explicitly.
 
-Use operator-supplied resource scope or allocation. For idle-device discovery,
-use `python3 -m task.resources` from the project root. Never infer a preferred
-worker, device index or minimum free memory from a reference launcher's
-machine settings. An idle observation alone establishes neither memory fit
-nor an allocation. Keep physical selectors separate from logical ranks.
+Use the operator's execution environment and access method. If Codex runs
+there, run commands directly. For remote access, use the user's existing
+tools to run the same commands in the selected environment. Resolve paths,
+interpreter locations and device visibility there. Never fall back to the
+controller's local shell when a remote call fails. After a disconnect, check
+the original job and its outputs before attempting another launch.
+
+Respect the supplied allocation. For idle-device discovery, run
+`python3 -m task.resources --gpus "$world_size"` from the project root in
+the execution environment. Never infer a preferred worker, device index or
+minimum free memory from a reference launcher's machine settings. An idle
+observation alone establishes neither memory fit nor an allocation. Keep
+physical selectors separate from logical ranks.
 
 For a frozen training task:
 

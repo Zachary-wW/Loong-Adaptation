@@ -20,7 +20,7 @@ from tests.judge import test_judge_cli
 from judge.model import CHECKS, FINAL, Status
 from judge.receipts import lock
 from task.schema import digest
-from tests.workflow.fixtures.runner import owner, runner_env, runner_logs
+from tests.workflow.fixtures.runner import finished_run, owner, runner_env, runner_logs
 from tests.cli_fixture import ROOT, CliFixture
 from goal.workflow.__main__ import fingerprint, handoff, main
 from goal.workflow.attempts import Attempts
@@ -269,10 +269,7 @@ class WorkflowTests(WorkflowFixture):
         return json.loads(result.stdout)
 
     def terminal(self, run, *, timeout=18):
-        def finished():
-            state, _ = owner(self.protected, run).state()
-            return state if state.get("state") in ("completed", "failed", "cancelled") else None
-        return self.wait(finished, timeout=timeout)
+        return self.wait(lambda: finished_run(self.protected, run), timeout=timeout)
 
     def assert_final(self, directory, handoff, candidate="c0"):
         self.assertTrue(handoff["accepted"], handoff)
@@ -319,7 +316,6 @@ class WorkflowTests(WorkflowFixture):
         run = "replayed-handoff"
         directory = self.setup_run(run, {"pause": True})
         self.run_cli("start", run)
-        pid = int((directory / "owner.pid").read_text())
         self.wait((directory / "goals.jsonl").exists)
         attempts = Attempts(read(directory / "binding.json"))
         exchange = Clawo._exchange
@@ -343,15 +339,6 @@ class WorkflowTests(WorkflowFixture):
         finally:
             self.run_cli("cancel", run)
             self.terminal(run)
-
-            def owner_exited():
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    return True
-                return False
-
-            self.wait(owner_exited)
 
     def test_start_status_final_and_protected_paths(self):
         out = self.target / "probe.json"
@@ -778,7 +765,7 @@ with Path('/output/active').open('w') as stream:
                 spec = {"name": run, "nodes": nodes, "contract": {"checks": [command(1)]}}
                 response = Clawo(binding).request("start", spec=spec, cwd=str(self.target))
                 self.assertEqual(response["runId"], run)
-                record = self.terminal(run)
+                record = self.wait(lambda: finished_run(self.protected, run, response["pid"]))
                 self.assertEqual(record["nodes"]["stage"]["state"], "succeeded")
                 self.assertEqual(record["state"], "failed")
                 self.assertIs(record.get("runContractVerdict", {}).get("passed"), passed)

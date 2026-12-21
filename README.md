@@ -59,11 +59,13 @@ python3 -m unittest tests.integration.test_delivery_replay
 
 ### 开始一次真实适配
 
+Codex 可以直接运行在 GPU 环境中，也可以从 Mac 通过已有 MCP 或其他工具连接远端。两种方式都在实际训练环境中运行同一组命令。参见[选择执行环境](docs/quickstart.md#在-codex-中开始)。
+
 1. **准备输入**。提供原生仓库、LoongForge checkout、两套 Python 环境、训练配置、权重、数据和分词器。
 2. **先做只读检查**。将[启动提示](docs/quickstart.md#在-codex-中开始)交给 Codex，或手动运行 `goal inspect` 和 `goal formulate`，检查生成的 `task.yaml`。
 3. **确认预算再启动**。任务所有者确认契约、GPU 预算、不可变输入、全新输出目录和清理方式后，执行 [BASE 冻结、适配和验收](docs/quickstart.md#适配与验收)。
 
-分阶段 Workflow 使用 Node.js 22 和 Clawo 8.6.0，每次运行自动启动独立进程，无需常驻 HTTP 服务。真实训练还需要部署方提供 GPU、资产、隔离、调度和作业回收能力。详见 [Workflow 配置](goal/workflow/README.md#formal-target-workflow)。
+分阶段 Workflow 使用 Node.js 22 和 Clawo 8.6.0，每次运行自动启动独立进程，无需常驻 HTTP 服务。真实训练还需要部署方提供 GPU、资产、隔离、调度和作业回收能力。正式 TARGET 可使用部署方[已验证的隔离启动器](task/README.md#operator-launcher)，原有 Bubblewrap 配置继续有效。详见 [Workflow 配置](goal/workflow/README.md#formal-target-workflow)。
 
 <a id="architecture"></a>
 

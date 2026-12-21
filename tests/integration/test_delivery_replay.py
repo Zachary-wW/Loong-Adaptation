@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 from scripts.delivery.errors import DeliveryError
-from scripts.delivery.evidence import _task_contract
+from scripts.delivery.evidence import _task_contract, load_frozen, load_target
 from scripts.delivery.io import canonical, digest, identity
 from scripts.delivery.performance import StepRecorder
 from scripts.delivery.service import export, replay
@@ -460,6 +460,26 @@ class DeliveryReplayTests(unittest.TestCase):
 
     def output(self, name="delivery"):
         return self.root / name
+
+    def test_replay_recognizes_only_the_declared_launcher_protocol(self):
+        fixture = self.fixture()
+        frozen = load_frozen(fixture.frozen)
+        path = fixture.target / "target-record.json"
+        record = json.loads(path.read_bytes())
+        record["sandbox"]["protocol"] = "launcher-v1"
+        _write(path, record)
+        with self.assertRaisesRegex(DeliveryError, "launcher mismatch"):
+            load_target(fixture.target, frozen)
+        for check, runs in record["invocations"].items():
+            invocation = {"argv": [record["sandbox"]["path"], "--protocol", "launcher-v1"],
+                          "exit_code": 0, "error": None}
+            runs["run-001"] = _write(fixture.target / check / "run-001/invocation.json", invocation)
+        _write(path, record)
+        self.assertEqual(load_target(fixture.target, frozen).record["sandbox"], record["sandbox"])
+        record["sandbox"]["protocol"] = "unknown"
+        _write(path, record)
+        with self.assertRaisesRegex(DeliveryError, "GPU sandbox protocol"):
+            load_target(fixture.target, frozen)
 
     def test_replay_publishes_contract_and_manifest_but_remains_blocked(self):
         fixture = self.fixture()

@@ -527,8 +527,10 @@ def _guard_semantics(guard: dict[str, Any], gpu: dict[str, Any]) -> None:
     )
 
 
-def _pinned_external(value: dict[str, Any], name: str) -> str | None:
-    _fields(value, name, {"path", "sha256"})
+def _pinned_external(value: dict[str, Any], name: str, *, sandbox: bool = False) -> str | None:
+    _fields(value, name, {"path", "sha256"}, ("protocol",) if sandbox else ())
+    if sandbox and "protocol" in value:
+        require(value["protocol"] == "launcher-v1", "unsupported GPU sandbox protocol")
     path_text = text(value["path"], f"{name}.path", maximum=4096)
     require(os.path.isabs(path_text), f"{name}.path must be absolute")
     sha256(value["sha256"], f"{name}.sha256")
@@ -558,7 +560,8 @@ def load_target(root: Path, frozen: FrozenEvidence) -> TargetEvidence:
     require(record["candidate_id"] == text(record["candidate_id"], "TARGET candidate_id"), "invalid TARGET candidate id")
     sha256(record["candidate_fingerprint"], "TARGET candidate_fingerprint")
     collector_missing = _pinned_external(record["collector"], "TARGET collector")
-    sandbox_missing = _pinned_external(record["sandbox"], "TARGET sandbox")
+    sandbox = record["sandbox"]
+    sandbox_missing = _pinned_external(sandbox, "TARGET sandbox", sandbox=True)
 
     gpu = _fields(record["gpu"], "TARGET gpu", {"visible_devices", "selected_uuids", "min_free_memory_mib"})
     visible = gpu["visible_devices"]
@@ -638,6 +641,12 @@ def load_target(root: Path, frozen: FrozenEvidence) -> TargetEvidence:
             relative = f"{check}/{key}/invocation.json"
             data = read_bytes(root / relative)
             require(identity(data) == invocations[check][key], f"TARGET invocation digest changed: {relative}")
+            if "protocol" in sandbox:
+                invocation = load_json_bytes(data, relative)
+                require(isinstance(invocation, dict) and isinstance(invocation.get("argv"), list)
+                        and invocation["argv"][:3] == [sandbox["path"], "--protocol", sandbox["protocol"]]
+                        and invocation.get("exit_code") == 0 and invocation.get("error") is None,
+                        f"TARGET launcher mismatch or failure: {relative}")
             touched.append(root / relative)
 
     metrics = [

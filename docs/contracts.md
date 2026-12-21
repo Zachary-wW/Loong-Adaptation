@@ -87,13 +87,15 @@ Final Contract 只调用 `accept`，不新启 GPU；结单前复核候选仍有�
 - **Functional** 验证 Registry 和 typed schema，调用真实路径构建预期的 Dataset、Model 和 Trainer。候选自写 `PASS` 不构成证据。
 - **Data** 核对实际 Builder、Sampler、样本 ID、顺序和各 rank 分片。Tensor 布局和内容校验可用于诊断，当前 Judge 未定义这两类扩展字段。
 - **Numerics** 检查每个必选指标在每个 `(step, rank)` 的完整性和有限性。对 `comparison.rule.metric` 选中的指标，逐位置比较所有 BASE 与 TARGET 重复的组合，按 `inclusive` 使用 `<= atol` 或 `< atol`。缺失、重复或不可比的观测不能通过。
-- **Integrity** 验证冻结输入、脚本、快照与回执摘要，检查受控产物路径和身份；`official_target` 模式还重新验证 `target-record.json`、所有 raw artifact、`invocation.json`、候选指纹、collector/bubblewrap 摘要和 `gpu-guard.json`。Judge 不重跑 collector。真实训练路径与首次适配代码审查共同支撑候选可信度。
+- **Integrity** 验证冻结输入、脚本、快照与回执摘要，检查受控产物路径和身份；`official_target` 模式还重新验证 `target-record.json`、所有 raw artifact、`invocation.json`、候选指纹、采集器与隔离启动器摘要和 `gpu-guard.json`。Judge 不重跑 collector。真实训练路径与首次适配代码审查共同支撑候选可信度。
 
 ## GPU 作业与 Handoff
 
-冻结前用[资源探测](../task/README.md#discover-idle-gpus)在外部指定的范围内查找空闲设备。模型配方负责声明训练所需的设备数。显存下限来自同口径实测峰值加余量，或任务方提供的每卡需求。只有空闲观测时，容量结论为未知。探测结果不预留资源。使用探测结果绑定时，`base_launch.gpu_uuids` 按 rank 顺序保存物理设备标识，预检会拒绝映射变化。启动前仍需复查进程、利用率、UUID 和空闲显存。
+任务方选择机器和接入方式。冻结前在实际执行环境内运行[资源探测](../task/README.md#discover-idle-gpus)，只检查该环境可见的设备。模型配方负责声明训练所需的设备数。显存下限来自同口径实测峰值加余量，或任务方提供的每卡需求。只有空闲观测时，容量结论为未知。探测结果不预留资源。使用探测结果绑定时，`base_launch.gpu_uuids` 按 rank 顺序保存物理设备标识，预检会拒绝映射变化。启动前仍需复查进程、利用率、UUID 和空闲显存。
 
-当前的正式 TARGET 路径由 Task 执行，而不是由 Judge 执行：`python -m task target --frozen RUN --binding BINDING --output NEW_EVIDENCE` 先调用 `check_gpu_launch` 写入 `gpu-guard.json`，再在 `GpuSandbox` 中运行 collector。Sandbox 只暴露绑定列表中的每个 `/dev/nvidia<N>` 和辅助 NVIDIA 控制节点，不共享网络、PID、IPC 或 UTS 命名空间，并提供独立的 `/proc` 和 `/dev/shm`；snapshot、collector、contract 和 assets 只读，输出目录可写。`CUDA_VISIBLE_DEVICES` 必须是逗号分隔的绑定列表，且列表长度等于 `budget.gpus` 与 `training.world_size`；宿主 `LD_LIBRARY_PATH` 条目保留后追加固定的 CUDA/torch/UCC/UCX/OpenMPI 路径。
+正式 TARGET 由 `python -m task target --frozen RUN --binding BINDING --output NEW_EVIDENCE` 执行。Task 先检查 GPU 并写入 `gpu-guard.json`，再调用部署方绑定的隔离启动器。旧绑定沿用 Bubblewrap。已有隔离设施可显式配置[启动器协议](../task/README.md#operator-launcher)。两条路径都要求输入只读、输出独立、隔离网络、进程和未授权 GPU，禁止候选访问 BASE 结果、Judge 目录和凭据。环境不满足时停止。设备列表长度必须等于 `budget.gpus` 与 `training.world_size`。
+
+部署方在启用前验证实际隔离能力。Task 核对启动器身份并记录调用，Judge 和离线回放复核摘要。显式声明协议时还核对调用的程序、协议和退出结果。摘要只能证明绑定文件的身份，无法证明操作系统实际阻止了越权访问。
 
 Task 将 raw artifact、`invocation.json`、`gpu-guard.json` 和 `target-record.json` 原子发布为受保护证据；目录为 `0500`，文件为 `0400`，已有输出不复用。Judge 在 `official_target` 模式只读取并复核该证据，解析 `run.json.target`，核对 record、artifact、invocation、候选指纹和 GPU guard，不启动 candidate 或 GPU。`local_fixture` 仍只允许零 GPU、`formal_acceptance: false`，不能作为真实 TARGET 证据。
 

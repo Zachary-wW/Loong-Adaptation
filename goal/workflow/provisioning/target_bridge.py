@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 from task import TaskError
+from task.gpu_sandbox import GpuSandbox
 from task.runner import decode_json
 from task.preflight import sha256_file
 from goal.workflow.transfer import receive_snapshot, send_evidence
@@ -110,11 +111,8 @@ def _template(path):
     require(template["isolation"] == ISOLATION, f"TARGET template isolation must be {ISOLATION}")
     repository = _canonical(template["repository"], "TARGET template repository", directory=True)
     python = _executable(template["python"], "TARGET template python")
-    sandbox = template["sandbox"]
-    fields(sandbox, "TARGET template sandbox", ("path", "sha256"))
-    sandbox_path = _canonical(sandbox["path"], "TARGET template sandbox.path", directory=False)
-    require(os.access(sandbox_path, os.X_OK), "TARGET template sandbox is not executable")
-    text(sandbox["sha256"], "TARGET template sandbox.sha256")
+    sandbox = GpuSandbox.bind(template["sandbox"])
+    sandbox.verify()
     gpu = template["gpu"]
     fields(gpu, "TARGET template gpu",
            ("visible_devices", "selected_uuids", "min_free_memory_mib"))
@@ -139,7 +137,7 @@ def _template(path):
         "repository": repository,
         "python": python,
         "env": _environment(template["env"]),
-        "sandbox": {"path": sandbox_path, "sha256": sandbox["sha256"]},
+        "sandbox": sandbox.record(),
         "gpu": gpu,
         "evidence_root": evidence_root,
         "allowed_roots": _roots(template["allowed_roots"]),
@@ -231,10 +229,7 @@ def _binding(request, template):
             "path": request["collector"]["path"],
             "sha256": request["collector"]["sha256"],
         },
-        "sandbox": {
-            "path": str(template["sandbox"]["path"]),
-            "sha256": template["sandbox"]["sha256"],
-        },
+        "sandbox": dict(template["sandbox"]),
         "gpu": template["gpu"],
         "expected": request["expected"],
         "repetitions": request["repetitions"],

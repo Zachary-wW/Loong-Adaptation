@@ -288,16 +288,19 @@ class TargetFixture(CliFixture):
         path.write_text(body)
         return path
 
-    def make_bwrap(self) -> Path:
-        helper = self.root / "fake_bwrap.py"
-        helper.write_text(BWRAP_HELPER)
+    def sandbox_stub(self, name: str) -> Path:
         # GpuSandbox.verify needs a binary whose ancestors are protected.
         # This container's /tmp is mode 0777 without the sticky bit, so use
         # the conventional sticky /var/tmp for the stub itself.
         protected = Path(tempfile.mkdtemp(
             prefix="loong-adaptation-bwrap-", dir="/var/tmp")).resolve()
         self.addCleanup(shutil.rmtree, protected, True)
-        stub = protected / "bwrap"
+        return protected / name
+
+    def make_bwrap(self) -> Path:
+        helper = self.root / "fake_bwrap.py"
+        helper.write_text(BWRAP_HELPER)
+        stub = self.sandbox_stub("bwrap")
         self.write_exec(stub, f'#!/bin/dash\nexec "{sys.executable}" "{helper}" "$@"\n')
         return stub
 

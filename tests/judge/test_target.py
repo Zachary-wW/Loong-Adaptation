@@ -150,6 +150,17 @@ class TargetJudgeFixture(TargetFixture):
         with self.assertRaisesRegex(TaskError, "TARGET artifact digest changed"):
             run.target.verify(run.snapshot)
 
+    def test_cannot_relabel_legacy_invocations_as_operator_launches(self):
+        record = self.evidence / "target-record.json"
+        self.target_record["sandbox"]["protocol"] = "launcher-v1"
+        record.chmod(0o600)
+        record.write_bytes(canonical(self.target_record))
+        record.chmod(0o400)
+        self.run_record["target"]["record_sha256"] = sha256_file(record)
+        self.write_run()
+        with self.assertRaisesRegex(TaskError, "launcher mismatch"):
+            self.load()
+
     def test_load_run_rejects_tampered_artifact_bytes(self):
         artifact = self.evidence / "functional/run-001/functional.json"
         artifact.chmod(0o600)

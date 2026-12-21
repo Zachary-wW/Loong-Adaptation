@@ -192,7 +192,7 @@ The Workflow config uses the same `clawo_package`, `collector`, and `expected` f
 
 `/srv/loong-adaptation/bin/target-bridge` must be the deployment's fixed launch-role entry point. It must start `goal.workflow.provisioning.target_bridge` with the repository's trusted Python while the process already has the provisioned launch identity. The adapter itself does not change users. `execution.json` is the strict role manifest consumed by `goal.workflow.provisioning.execution.load_manifest`; Workflow freezes the manifest, absolute candidate launcher path, and launcher digest. The adapter also calls `check_readiness(..., process_role: "launch")` before every query or submit.
 
-The TARGET template has this shape:
+The TARGET template below uses Bubblewrap. To use an existing deployment launcher, replace only the `sandbox` object with the [operator launcher binding](../../task/README.md#operator-launcher). The bridge carries that binding into Task. The separate Clawo candidate launcher, role checks, GPU guard and job budget still apply.
 
 ```json
 {

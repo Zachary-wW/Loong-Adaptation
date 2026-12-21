@@ -1,4 +1,4 @@
-"""Observe idle NVIDIA GPUs locally or in an operator-selected Kubernetes scope."""
+"""Observe idle NVIDIA GPUs in the current execution environment."""
 from __future__ import annotations
 
 import argparse
@@ -13,28 +13,9 @@ def query(command):
     return subprocess.run(command, check=True, timeout=20, capture_output=True, text=True).stdout
 
 
-def workers(namespace, selector, resource):
-    """Only inspect ready, explicitly GPU-backed containers in the supplied scope."""
-    prefix = ["kubectl", "--namespace", namespace]
-    pods = json.loads(query([*prefix, "get", "pods", "-l", selector, "-o", "json"]))
-    for pod in pods["items"]:
-        meta, status = pod["metadata"], pod["status"]
-        if meta.get("deletionTimestamp") or status.get("phase") != "Running":
-            continue
-        ready = {c["name"]: c["containerID"] for c in status.get("containerStatuses", [])
-                 if c.get("ready") and c.get("containerID") and "running" in c.get("state", {})}
-        for container in pod["spec"]["containers"]:
-            name = container["name"]
-            spec = container.get("resources", {})
-            count = int(spec.get("limits", {}).get(resource, spec.get("requests", {}).get(resource, 0)))
-            if name in ready and count > 0:
-                identity = (meta["name"], meta["uid"], name, ready[name], count)
-                yield identity, [*prefix, "exec", meta["name"], "-c", name, "--"]
-
-
-def snapshot(prefix):
+def snapshot():
     def smi(option):
-        return query([*prefix, "nvidia-smi", option, "--format=csv,noheader,nounits"])
+        return query(["nvidia-smi", option, "--format=csv,noheader,nounits"])
 
     rows = smi("--query-gpu=index,uuid,memory.used,memory.free,memory.total,utilization.gpu")
     apps = smi("--query-compute-apps=gpu_uuid,pid")
@@ -57,7 +38,7 @@ def snapshot(prefix):
             raise ValueError("unknown compute process")
         busy.add(uid)
     return {i: (uid, total, free) for i, (uid, total, free, util) in devices.items()
-            if util == 0 and uid not in busy and free > 0}, len(devices)
+            if util == 0 and uid not in busy and free > 0}
 
 
 def validate_allocation(record):
@@ -88,62 +69,44 @@ def discover(args):
     floor = args.min_free_memory_mib
     if args.peak_mib is not None:
         floor = args.peak_mib + args.margin_mib
+    result = {"status": "unavailable", "probe_errors": 0, "min_free_memory_mib": floor}
+    mask = os.environ.get("CUDA_VISIBLE_DEVICES")
+    allowed = set(mask.split(",")) if mask is not None else None
     candidates = {}
-    errors = 0
     for iteration in range(args.samples):
         if iteration:
             time.sleep(args.interval)
+        try:
+            devices = snapshot()
+        except (OSError, subprocess.SubprocessError, ValueError):
+            result["probe_errors"] = 1
+            return result
+
         current = {}
-        targets = (workers(args.namespace, args.selector, args.resource_key)
-                   if args.namespace else [(None, [])])
-        for identity, prefix in targets:
-            if iteration and identity not in candidates:
+        for i, (uid, total, free) in devices.items():
+            if allowed is not None and str(i) not in allowed and uid not in allowed:
                 continue
-            try:
-                devices, count = snapshot(prefix)
-                if identity and count != identity[-1]:
-                    raise ValueError("GPU count differs from container allocation")
-                if identity is None and "CUDA_VISIBLE_DEVICES" in os.environ:
-                    allowed = set(os.environ["CUDA_VISIBLE_DEVICES"].split(","))
-                    devices = {i: row for i, row in devices.items()
-                               if str(i) in allowed or row[0] in allowed}
-                retained = {}
-                for i, (uid, total, free) in devices.items():
-                    if iteration:
-                        previous = candidates[identity].get(i)
-                        if not previous or previous[:2] != (uid, total):
-                            continue
-                        free = min(free, previous[2])
-                    if floor is None or free >= floor:
-                        retained[i] = uid, total, free
-                if len(retained) >= args.gpus:
-                    current[identity] = retained
-            except (OSError, subprocess.SubprocessError, ValueError):
-                errors += 1
+            if iteration:
+                previous = candidates.get(i)
+                if not previous or previous[:2] != (uid, total):
+                    continue
+                free = min(free, previous[2])
+            if floor is None or free >= floor:
+                current[i] = uid, total, free
+        if len(current) < args.gpus:
+            return result
         candidates = current
-        if not candidates:
-            break
-    result = {"status": "unavailable", "probe_errors": errors, "min_free_memory_mib": floor}
-    best = ()
-    for identity, devices in candidates.items():
-        chosen = sorted(devices, key=lambda i: (-devices[i][2], i))[:args.gpus]
-        score = tuple(devices[i][2] for i in reversed(chosen))
-        if score > best:
-            best = score
-            result.update(status="available" if floor else "idle_only", devices=chosen,
-                          uuids=[devices[i][0] for i in chosen], observed_free_mib=list(reversed(score)),
-                          samples=args.samples, peak_mib=args.peak_mib, margin_mib=args.margin_mib)
-            if identity:
-                result.update(namespace=args.namespace, pod=identity[0], pod_uid=identity[1],
-                              container=identity[2], container_id=identity[3])
+
+    chosen = sorted(candidates, key=lambda i: (-candidates[i][2], i))[:args.gpus]
+    result.update(status="available" if floor else "idle_only", devices=chosen,
+                  uuids=[candidates[i][0] for i in chosen],
+                  observed_free_mib=[candidates[i][2] for i in chosen],
+                  samples=args.samples, peak_mib=args.peak_mib, margin_mib=args.margin_mib)
     return result
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--namespace")
-    parser.add_argument("--selector")
-    parser.add_argument("--resource-key", default="nvidia.com/gpu")
     parser.add_argument("--gpus", type=int, required=True)
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--interval", type=float, default=2)
@@ -152,8 +115,6 @@ def main(argv=None):
     group.add_argument("--peak-mib", type=int)
     parser.add_argument("--margin-mib", type=int, default=0)
     args = parser.parse_args(argv)
-    if bool(args.namespace) != bool(args.selector) or args.namespace == "" or args.selector == "":
-        parser.error("Kubernetes discovery requires both --namespace and --selector")
     if args.samples < 2 or args.gpus < 1 or not 0 < args.interval <= 3600:
         parser.error("require positive GPU count, at least two samples and a valid interval")
     if any(n is not None and n <= 0 for n in (args.peak_mib, args.min_free_memory_mib)):

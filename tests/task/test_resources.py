@@ -1,4 +1,5 @@
 import argparse
+import io
 import json
 import os
 import unittest
@@ -9,8 +10,7 @@ from task import resources
 
 class DiscoveryTests(unittest.TestCase):
     def setUp(self):
-        self.args = argparse.Namespace(namespace=None, selector=None, resource_key="nvidia.com/gpu",
-                                       gpus=1, samples=2, interval=1, min_free_memory_mib=None,
+        self.args = argparse.Namespace(gpus=1, samples=2, interval=1, min_free_memory_mib=None,
                                        peak_mib=8000, margin_mib=500)
         env = patch.dict(os.environ, {}, clear=True)
         env.start()
@@ -52,24 +52,29 @@ class DiscoveryTests(unittest.TestCase):
                            (row.replace("49000", "N/A"), ""), ("", "")]:
             self.assertEqual(self.probe([rows, apps])["status"], "unavailable")
 
-    def test_kubernetes_ranks_whole_containers_and_drops_restarts(self):
-        self.args.namespace, self.args.selector = "fixture", "role=experiment"
-        self.args.gpus = 2
+    def test_cli_observes_only_visible_devices_in_execution_environment(self):
+        first = ("5,GPU-z,0,13500,16000,0\n3,GPU-w,0,14000,16000,0\n"
+                 "1,GPU-l,0,30000,32000,0")
+        last = first.replace("14000", "12000")
+        os.environ["CUDA_VISIBLE_DEVICES"] = "3,GPU-z"
+        with patch.object(resources, "query", side_effect=[first, "", last, ""]) as query, \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            code = resources.main(["--gpus", "2", "--samples", "2", "--min-free-memory-mib", "9000"])
+        self.assertEqual(code, 0)
+        self.assertEqual([call.args[0][0] for call in query.call_args_list], ["nvidia-smi"] * 4)
+        result = json.loads(stdout.getvalue())
+        self.assertEqual(resources.validate_allocation(result), ([5, 3], ["GPU-z", "GPU-w"], 9000))
+        self.assertEqual(result["observed_free_mib"], [13500, 12000])
 
-        def pod(name, uid):
-            return {"metadata": {"uid": uid, "name": name},
-                    "status": {"phase": "Running", "containerStatuses": [
-                        {"name": "train", "containerID": uid, "ready": True, "state": {"running": {}}}]},
-                    "spec": {"containers": [{"name": "train", "resources": {"limits": {"nvidia.com/gpu": 2}}}]}}
+    def test_failed_second_probe_invalidates_first_observation(self):
+        result = self.probe(["0,GPU-x,0,9000,10000,0", "", FileNotFoundError()])
+        self.assertEqual(result["status"], "unavailable")
+        self.assertEqual(result["probe_errors"], 1)
+        self.assertNotIn("devices", result)
 
-        def inventory(uid):
-            return json.dumps({"items": [pod("a", uid), pod("b", "second"), pod("c", "third")]})
-
-        small = "0,GPU-x,0,9000,10000,0\n1,GPU-y,0,9000,10000,0"
-        large = "5,GPU-z,0,13500,16000,0\n3,GPU-w,0,14000,16000,0"
-        largest = "1,GPU-l,0,30000,32000,0\n2,GPU-m,0,31000,32000,0"
-        result = self.probe([inventory("first"), largest, "", small, "", large, "",
-                             inventory("replaced"), small, "", large, ""])
-        self.assertEqual(result["pod"], "c")
-        self.assertEqual(result["devices"], [3, 5])
-        self.assertEqual(result["uuids"], ["GPU-w", "GPU-z"])
+    def test_removed_cluster_options_never_fall_back_to_local_devices(self):
+        with patch.object(resources, "query") as query, patch("sys.stderr", new_callable=io.StringIO):
+            with self.assertRaises(SystemExit) as error:
+                resources.main(["--gpus", "1", "--namespace", "old", "--selector", "role=train"])
+        self.assertEqual(error.exception.code, 2)
+        query.assert_not_called()
