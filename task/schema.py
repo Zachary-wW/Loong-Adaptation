@@ -24,6 +24,25 @@ def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def decode_json(text):
+    value = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+    canonical(value)  # Reject overflowing JSON exponents as well as NaN/Infinity.
+    return value
+
+
 class UniqueLoader(yaml.SafeLoader):
     pass
 
@@ -43,10 +62,27 @@ def _mapping(loader, node, deep=False):
 UniqueLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
 
 
+def decode_document(text):
+    try:
+        return decode_json(text)
+    except json.JSONDecodeError:
+        pass
+    except ValueError:
+        # Strict hooks can fail before the parser reaches YAML-only syntax.
+        try:
+            json.loads(text)
+        except json.JSONDecodeError:
+            pass
+        else:
+            raise
+    value = yaml.load(text, Loader=UniqueLoader)
+    canonical(value)
+    return value
+
+
 def load(path):
     try:
-        value = yaml.load(Path(path).read_text(), Loader=UniqueLoader)
-        canonical(value)
+        value = decode_document(Path(path).read_text())
     except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
         raise TaskError(f"cannot read task {path}: {exc}") from exc
     return validate(value)
