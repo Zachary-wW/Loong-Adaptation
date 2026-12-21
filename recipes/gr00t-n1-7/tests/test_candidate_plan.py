@@ -35,7 +35,8 @@ class CandidatePlanTests(unittest.TestCase):
                 "--distributed-strategy", "ddp", "--lr-base", "1e-4", "--weight-decay", "1e-5",
                 "--adam-beta1", "0.9", "--adam-beta2", "0.999", "--adam-eps", "1e-8",
                 "--clip-grad", "1.0", "--pretrained-checkpoint", "/assets/model weights",
-                "--dataset-path=/assets/episodes", "model.strict_determinism=true",
+                "--dataset-path=/assets/episodes", "--output-dir", "/local/run output",
+                "--save-interval", "1000", "--log-interval", "1", "model.strict_determinism=true",
             ],
             "env": {"CUBLAS_WORKSPACE_CONFIG": ":4096:8"},
         }
@@ -121,6 +122,25 @@ class CandidatePlanTests(unittest.TestCase):
         self.assertEqual(checked.returncode, 2)
         self.assertIn("--config-file", checked.stderr)
 
+    def test_output_save_and_log_flags_must_be_bound_once(self):
+        argv = self.plan["argv"]
+        for flag, wrong in (("--output-dir", "/local/other"), ("--save-interval", "2000"), ("--log-interval", "2")):
+            with self.subTest(flag=flag):
+                index = argv.index(flag)
+                original = argv[index:index + 2]
+                argv.append(f"{flag}={original[1]}")
+                checks = [self.check()]
+                argv.pop()
+                del argv[index:index + 2]
+                checks.append(self.check())
+                replacement = "" if flag == "--output-dir" else wrong
+                argv.insert(index, f"{flag}={replacement}")
+                checks.append(self.check())
+                argv[index:index + 1] = original
+                for checked in checks:
+                    self.assertEqual(checked.returncode, 2, checked.stderr)
+                    self.assertIn(flag, checked.stderr)
+
     def test_config_must_be_candidate_yaml_in_entry_checkout(self):
         other_config = self.other_checkout / "configs/models/gr00t_n1_7/gr00t_n1_7.yaml"
         other_config.parent.mkdir(parents=True)
@@ -140,3 +160,56 @@ class CandidatePlanTests(unittest.TestCase):
         checked = self.check()
         self.assertEqual(checked.returncode, 2)
         self.assertIn("loongforge/train.py", checked.stderr)
+
+    def test_rejects_overrides_of_frozen_model_and_data_settings(self):
+        argv = self.plan["argv"]
+        for override in (
+            "model.state_dropout_prob=0", "data.shuffle=false", "data.relative_stats_path",
+            "model={state_dropout_prob: 0}", "data[shuffle]=false",
+            "model.strict_determinism=true",
+        ):
+            with self.subTest(override=override):
+                argv.append(override)
+                checked = self.check()
+                argv.pop()
+                self.assertEqual(checked.returncode, 2, checked.stderr)
+                self.assertIn(override.partition("=")[0], checked.stderr)
+
+    def test_accepts_existing_operator_path_overrides_once(self):
+        root = self.entry.parents[1]
+        (root / "gr00t").mkdir()
+        modality = root / "modality.py"
+        modality.touch()
+        stats = root / "relative.json"
+        stats.write_text("{}")
+        argv = self.plan["argv"]
+        argv.extend((
+            f"data.relative_stats_path={stats}", f"data.modality_config_path={modality}",
+            f"data.native_gr00t_root={root}", f"data.cosmos_processor_path={root}",
+            f"model.model_name={root}",
+        ))
+        checked = self.check()
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        argv.append(f"data.relative_stats_path={stats}")
+        checked = self.check()
+        self.assertEqual(checked.returncode, 2, checked.stderr)
+        self.assertIn("data.relative_stats_path", checked.stderr)
+
+    def test_rejects_unusable_operator_path_overrides(self):
+        root = self.entry.parents[1]
+        argv = self.plan["argv"]
+        for key, value in (
+            ("data.relative_stats_path", str(root / "missing.json")),
+            ("data.relative_stats_path", str(root)),
+            ("data.relative_stats_path", ""),
+            ("data.relative_stats_path", "${oc.env:RELATIVE_STATS}"),
+            ("data.native_gr00t_root", str(root)),
+            ("data.cosmos_processor_path", str(self.config)),
+            ("model.model_name", "nvidia/Cosmos-Reason2-2B"),
+        ):
+            with self.subTest(key=key, value=value):
+                argv.append(f"{key}={value}")
+                checked = self.check()
+                argv.pop()
+                self.assertEqual(checked.returncode, 2, checked.stderr)
+                self.assertIn(key, checked.stderr)

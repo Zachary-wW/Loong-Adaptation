@@ -20,6 +20,8 @@ bash "$example" --print-argv |
 
 strict 示例设置 `CUBLAS_WORKSPACE_CONFIG=:4096:8`，Policy 构造时启用 PyTorch 严格确定性。LoongForge Trainer 用 `--train-iters 30` 结束开发窗口，cosine 调度仍跨度 10,000 步、预热 500 步。普通启动沿用 10,000 次更新和原性能设置。示例继承操作者设置的 `CUDA_VISIBLE_DEVICES`，也保留用于无 GPU 检查的空值。
 
+操作者可在启动命令末尾为 `data.relative_stats_path`、`data.modality_config_path`、`data.native_gr00t_root`、`data.cosmos_processor_path` 和 `model.model_name` 各传入一个 `key=/absolute/path`。检查器在本地核对显式路径及其类型，并拒绝其他模型或数据覆盖。`model.strict_determinism=true` 由 strict 启动命令添加。
+
 实际复测前绑定已批准的 checkpoint、数据、Cosmos 处理器、原生根、模态和派生统计，使用从 step 0 开始的全新输出目录。候选从选中的 checkpoint 读取 `processor_config.json`、`statistics.json` 和 `embodiment_id.json`，数据的绝对统计来自 `meta/stats.json`，派生相对统计由 `data.relative_stats_path` 绑定。样本 ID 使用 LeRobot 元数据的 episode ID 和零基窗口起点，按既有[样本计划](PLAN.md)核对顺序。切换 Isaac-GR00T 源树时新开训练进程。
 
 本地检查只证明启动配置。要验证此候选的 strict 训练结果，获批后用同一入口运行 30 次真实更新，按已冻结的 strict BASE 口径核对实际样本顺序和逐步 loss。上文的开发复测结果属于 2026-12-20 的候选，正式验收仍为 `NOT_PROVEN`。
