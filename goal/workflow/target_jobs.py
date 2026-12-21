@@ -5,6 +5,7 @@ import os
 import subprocess
 import time
 import tempfile
+from decimal import Decimal
 from pathlib import Path
 
 from judge.bindings import read_bytes as read_protected, snapshot_digest
@@ -56,7 +57,7 @@ class TargetJobs:
                 scheduler=True, timeout=self.bridge["timeout_seconds"])
         require(reply.returncode == 0, f"TARGET bridge {operation} outcome is unknown")
         result = decode_json(reply.stdout)
-        require(isinstance(result, dict) and result.get("schema_version") == "1"
+        require(isinstance(result, dict) and result.get("schema_version") == self.bridge["protocol"]
                 and result.get("key") == read(path)["key"],
                 "TARGET bridge protocol or key mismatch")
         return result
@@ -132,10 +133,13 @@ class TargetJobs:
             if job.get("side") == "target"
             and (job.get("submitted") is True or "job_id" in job)
         ]
-        base_gpu_seconds = number(baseline["allocated_gpu_hours"], "BASE allocated_gpu_hours") * 3600
-        gpu_used = base_gpu_seconds + sum(job.get("budget", {}).get("gpu_seconds", 0) for job in jobs)
+        base_hours = number(baseline["allocated_gpu_hours"], "BASE allocated_gpu_hours")
+        gpu_used = Decimal(str(base_hours)) * 3600 + sum(
+            Decimal(str(job.get("budget", {}).get("gpu_seconds", 0))) for job in jobs
+        )
         wall_used = sum(job.get("budget", {}).get("wall_seconds", 0) for job in jobs)
-        gpu_max = number(contract["budget"]["max_gpu_hours"], "budget.max_gpu_hours") * 3600
+        max_hours = number(contract["budget"]["max_gpu_hours"], "budget.max_gpu_hours")
+        gpu_max = Decimal(str(max_hours)) * 3600
         wall_max = number(contract["budget"]["max_wall_seconds"], "budget.max_wall_seconds")
         return gpu_used, gpu_max, wall_used, wall_max
 
@@ -147,7 +151,7 @@ class TargetJobs:
         require(wall_remaining > 0, "TARGET wall budget exhausted")
         if submitting:
             require(gpu_remaining > 0, "TARGET GPU budget exhausted before submit")
-        return {"gpu_seconds": gpu_remaining, "wall_seconds": wall_remaining}
+        return {"gpu_seconds": float(gpu_remaining), "wall_seconds": wall_remaining}
 
     def _request(self, current, remaining):
         candidate = current["current_candidate"]
@@ -171,7 +175,7 @@ class TargetJobs:
         request_path, evidence = self._paths(key)
         contract = read(Path(self.b["frozen"]) / "task.yaml")
         request = {
-            "schema_version": "1",
+            "schema_version": self.bridge["protocol"],
             "key": key,
             "task_id": self.b["task_id"],
             "run_id": self.b["run_id"],
@@ -280,25 +284,31 @@ class TargetJobs:
 
     def _target(self, current):
         job, request = self._job(current)
-        may_submit = not job.get("submitted") and "job_id" not in job
+        may_submit = "job_id" not in job and (not job.get("submitted") or self.bridge["protocol"] == "2")
         while True:
             row = self._row(self._bridge("query", job["request"]))
             if row is None:
                 require(may_submit,
                         "TARGET bridge lost a known or previously submitted job")
                 remaining = self._remaining(submitting=True)
-                request["budget"].update(
-                    remaining_gpu_seconds=remaining["gpu_seconds"],
-                    remaining_wall_seconds=remaining["wall_seconds"],
-                )
-                save(Path(job["request"]), request)
-                evidence = Path(job["evidence"])
-                require(not os.path.lexists(evidence),
+                require(not os.path.lexists(job["evidence"]),
                         "unbound TARGET evidence appeared before submit")
                 may_submit = False
-                job["request_sha256"] = sha(canonical(request))
-                job["submitted"] = True
-                self.workflow.persist()
+                if not job.get("submitted"):
+                    request["budget"].update(
+                        remaining_gpu_seconds=remaining["gpu_seconds"],
+                        remaining_wall_seconds=remaining["wall_seconds"],
+                    )
+                    save(Path(job["request"]), request)
+                    job["request_sha256"] = sha(canonical(request))
+                    job["submitted"] = True
+                    self.workflow.persist()
+                else:
+                    # v2 confirms absence under the submit lock. Retry the identical sealed request.
+                    saved = read(Path(job["request"]))
+                    require(sha(canonical(saved)) == job["request_sha256"]
+                            and saved["budget"]["remaining_gpu_seconds"] <= remaining["gpu_seconds"],
+                            "cannot replay changed or over-budget TARGET request")
                 try:
                     row = self._row(self._bridge("submit", job["request"]))
                 except (OSError, ValueError, Blocked, subprocess.TimeoutExpired):

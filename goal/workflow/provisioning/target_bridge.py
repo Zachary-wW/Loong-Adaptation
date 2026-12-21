@@ -9,6 +9,7 @@ cluster's GPU isolation.
 import argparse
 import fcntl
 import json
+import math
 import os
 import signal
 import shutil
@@ -34,7 +35,7 @@ from goal.workflow.provisioning.execution import (
 )
 
 
-PROTOCOL = "1"
+PROTOCOLS = ("1", "2")
 TEMPLATE_VERSION = "1"
 RUNNING = "running"
 TERMINAL = {"succeeded", "failed", "cancelled"}
@@ -155,7 +156,7 @@ def _request(path, template, root):
            ("schema_version", "key", "task_id", "run_id", "attempt_id", "candidate",
             "frozen", "freeze_digest", "collector", "expected", "repetitions",
             "evidence", "budget"), ("provisioning_digest",))
-    require(value["schema_version"] == PROTOCOL, "unsupported TARGET request schema_version")
+    require(value["schema_version"] in PROTOCOLS, "unsupported TARGET request schema_version")
     key = text(value["key"], "TARGET request key")
     require(len(key) == 64 and set(key) <= set("0123456789abcdef"),
             "TARGET request key must be a lowercase SHA-256")
@@ -265,17 +266,18 @@ def _check_live(request):
 
 
 def _reply(state):
+    budget = state["budget"]
+    if state["schema_version"] == "1":
+        wall = math.ceil(budget["wall_seconds"])
+        budget = {"wall_seconds": wall, "gpu_seconds": wall * state["gpus"]}
     value = {
-        "schema_version": PROTOCOL,
+        "schema_version": state["schema_version"],
         "key": state["key"],
         "result": "found",
         "job_id": state["job_id"],
         "status": state["status"],
         "cleaned": state["cleaned"],
-        "budget": {
-            "gpu_seconds": state.get("budget", {}).get("gpu_seconds", 0),
-            "wall_seconds": state.get("budget", {}).get("wall_seconds", 0),
-        },
+        "budget": budget,
     }
     return value
 
@@ -416,7 +418,7 @@ def _submit(request, template, root, snapshot_stream=None):
         _check_live(request)
         job_evidence = Path(request["evidence"])
         state = {
-            "schema_version": PROTOCOL,
+            "schema_version": request["schema_version"],
             "key": key,
             "job_id": "targetbridge-" + key[:32],
             "status": RUNNING,
@@ -488,9 +490,10 @@ def main(argv=None):
             job = root / request["key"]
             state_path = job / "state.json"
             if not state_path.exists():
+                require(not os.path.lexists(job), "TARGET job directory lost its state")
                 if args.operation == "query":
                     print(canonical({
-                        "schema_version": PROTOCOL,
+                        "schema_version": request["schema_version"],
                         "key": request["key"],
                         "result": "absent",
                     }).decode(), end="", flush=True)

@@ -89,6 +89,16 @@ class TargetBridgeAdapterTests(unittest.TestCase):
             with self.assertRaises(ProcessLookupError):
                 os.kill(int((job / "pid").read_text()), 0)
 
+    def test_reply_preserves_v1_whole_wall_billing_and_v2_precision(self):
+        state = dict(key="k", job_id="j", status="succeeded", cleaned=True, gpus=2,
+                     budget={"wall_seconds": 0.5, "gpu_seconds": 1.0})
+        legacy = target_bridge._reply(dict(state, schema_version="1"))
+        self.assertEqual(legacy["budget"], {"wall_seconds": 1, "gpu_seconds": 2})
+        self.assertTrue(all(type(x) is int for x in legacy["budget"].values()))
+        current = target_bridge._reply(dict(state, schema_version="2"))
+        self.assertEqual(current["schema_version"], "2")
+        self.assertEqual(current["budget"], state["budget"])
+
     def test_completion_time_is_independent_of_query_delay(self):
         with tempfile.TemporaryDirectory() as raw:
             job = Path(raw).resolve()
