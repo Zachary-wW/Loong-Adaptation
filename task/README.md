@@ -36,7 +36,10 @@ against the original input and rejects additions, omissions or duplicates.
 For tasks with `placement`, specify `model_key` and a `paths` mapping with
 exactly those paths. The landing directory must have the `model` role. Use
 non-overlapping canonical paths. `reference_packages` contains optional sibling
-names for inspection. These names confer no write access.
+names for inspection. These names confer no write access. When the framework
+uses a distinct family identifier, set `placement.registration_value` in the
+reviewed input. The declaration named by the uppercase model key must then
+use exactly that string literal. Omit it to require the model key itself.
 
 | Role | Static check |
 | --- | --- |

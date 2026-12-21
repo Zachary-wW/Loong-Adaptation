@@ -326,6 +326,10 @@ def handoff(binding, run, detached, attempts, current):
             accepted, reason = False, str(exc)
         else:
             reason = None
+    stall = attempts.state.get("repair_stall", {})
+    stalled = not accepted and stall.get("candidate_id") == current.identity.candidate_id
+    if stalled:
+        reason = stall["reason"]
     failure = {c: a["status"] for c, a in checks.items() if c != FINAL and a.get("status") not in (None, "PASS")}
     return {"run_id": binding["run_id"], "task_id": binding["task_id"], "evidence_kind": binding["evidence_kind"],
             "state": run["state"], "outcome": run.get("outcome"), "detached": detached,
@@ -334,7 +338,7 @@ def handoff(binding, run, detached, attempts, current):
             "checks": checks, "run_contract_verdict": verdict, "accepted": accepted,
             "formal_acceptance": formal, "reason": reason,
             **placement_status(run, attempts.state),
-            "actions_remaining": remaining, "route_policy": disposition(failure) if remaining else None,
+            "actions_remaining": remaining, "route_policy": disposition(failure) if remaining and not stalled else None,
             "seconds_remaining": max(0, binding["deadline"] - time.time())}
 
 

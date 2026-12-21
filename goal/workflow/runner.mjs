@@ -36,7 +36,7 @@ function reply(socket, result) {
 async function main() {
   if (process.versions.node.split('.')[0] !== '22') throw Error('requires Node.js 22');
   const request = await receive(control);
-  const { loadRun, runIsDetached, runDir } = await load('kernel/store');
+  const { loadRun, readEvents, runIsDetached, runDir } = await load('kernel/store');
   const { readEvidence } = await load('verify/evidence');
   let manager;
   function query({ op, evidenceId, text }) {
@@ -51,7 +51,12 @@ async function main() {
       return { evidence };
     }
     if (manager && op === 'steer' && typeof text === 'string' && text.trim()) {
-      return manager.workflowSteer(runId, text);
+      // Handoffs name their stage and evidence in the text. Clawo can replay a
+      // committed event after an owner restart or a lost socket reply.
+      const committed = () => readEvents(runId).some(event => event.type === 'steer' && event.text === text);
+      if (committed()) return { steered: true };
+      manager.workflowSteer(runId, text);
+      return { steered: committed() };
     }
     if (manager && op === 'cancel') return manager.workflowCancel(runId);
     throw Error('unsupported Clawo operation');
