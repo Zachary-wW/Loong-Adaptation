@@ -345,6 +345,23 @@ os.execv(args.python, [args.python, "-I", "-B", args.collector, *collector])
         record = json.loads((self.protected / "runs" / run / "run.json").read_text())
         self.assertNotIn("target", record)
 
+    def test_resume_rejects_unprotected_tool_cwd(self):
+        tool_cwd = self.root / "tools"
+        tool_cwd.mkdir(mode=0o700)
+        config = read(self.workflow_config)
+        config["tool_cwd"] = str(tool_cwd)
+        save(self.workflow_config, config)
+        run = "target-unprotected-tool-cwd"
+        self.run_cli("start", run)
+        self.terminal(run)
+        record = self.protected / "runs" / run / "run.json"
+        before = read(record)
+
+        tool_cwd.chmod(0o770)
+        result = self.run_cli("resume", run, code=2, raw=True)
+        self.assertIn(f"unprotected path: {tool_cwd}", result.stderr)
+        self.assertEqual(read(record), before)
+
     def test_restart_reattaches_after_submit_without_second_call(self):
         self.configure("lost_submit", gpu_seconds=1)
         run = "target-restart"

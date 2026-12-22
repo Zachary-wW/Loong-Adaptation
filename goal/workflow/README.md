@@ -44,7 +44,7 @@ Use the same Python, source and run directory while a run is active. Keep the re
 
 Use this path only in a Linux deployment where an operator has already provisioned four distinct non-root candidate, launch, collector, and Judge identities, private role directories, a GPU-capable Task sandbox, and a fixed launch-role entry point. Keep source and mounted assets immutable. Use a fresh Judge run directory and a separate protected TARGET evidence root.
 
-The Workflow config binds `clawo_package`, `collector`, `expected`, and `target_bridge`. The bridge `argv` prefix is fixed, and `files` names every trusted dependency not already covered by the Workflow fingerprint.
+The Workflow config binds `clawo_package`, `collector`, `expected`, and `target_bridge`. The bridge `argv` prefix is fixed, and `files` names every trusted dependency not already covered by the Workflow fingerprint. Workflow checks that the bridge's working directory (`tool_cwd`, or the repository root by default) is protected at startup and whenever it reloads the run binding.
 
 ```json
 {
@@ -145,15 +145,13 @@ Choose protocol `"2"` only for a bridge that preserves fractional seconds, seria
 
 A successful status reply alone cannot authorize a verdict. On success it reads `target-record.json`, verifies the candidate relation, and calls `judge.target.load` against the frozen task, candidate snapshot, collector, sandbox, GPU guard, artifacts, and invocations before binding `run.json["target"]`. Only then does the Judge CLI evaluate checks in `official_target` mode. The terminal handoff copies `formal_acceptance` from the current Final Judge receipt. A successful terminal result requires Clawo `completed`/`verified`, a passing Final Contract, that Final receipt, and all replayed checks.
 
-## Judge receipts and scheduler jobs
+## Judge receipts and TARGET jobs
 
 Workflow always invokes `python -s -B -m judge` from the trusted repository with a minimal environment and explicit `MODELADAPTER_JUDGE_ROOT` and `MODELADAPTER_RUN_ID`. `judge_argv` and `judge_files` are rejected. Judge owns `receipts/<candidate_id>/<check_id>/<attempt_id>/receipt.json`. Workflow uses the Judge binding and replay validators and never uses Judge stdout as a verdict. If a receipt already exists and passes replay, Workflow does not start a Judge subprocess.
 
-An authenticated `FAIL` from Functional or Data can route to Adaptation. A Numerics-only `FAIL` can route to Precision. Each repair spends one unit of `max_repair_rounds`. The CPU Judge does not mark errors as transient, so Workflow does not retry failed checks automatically. `ERROR`, `INCONCLUSIVE`, `NOT_RUN`, expired and missing receipts block. The run-level verifier calls `accept` only after the Precision Gate passes for the active candidate and attempts. For a terminal run, Workflow replays all required Judge receipts and the Final receipt under `.runtime.lock`. `accepted: true` also requires Clawo `completed`, `verified`, and a passing `runContractVerdict` with matching evidence. The attempt and receipt expiry rules still apply to terminal status.
+An authenticated `FAIL` from Functional or Data can route to Adaptation. A Numerics-only `FAIL` can route to Precision. Each repair spends one unit of `max_repair_rounds`. `ERROR`, `INCONCLUSIVE`, `NOT_RUN`, expired and missing receipts block. The run-level verifier calls `accept` only after the Precision Gate passes for the active candidate and attempts. For a terminal run, Workflow replays all required Judge receipts and the Final receipt under `.runtime.lock`. `accepted: true` also requires Clawo `completed`, `verified`, and a passing `runContractVerdict` with matching evidence. The attempt and receipt expiry rules still apply to terminal status.
 
-For the per-check scheduler fixture, the scheduler receives `query --key KEY` or `submit --key KEY`. Workflow persists the key before submission. The key binds the run, candidate, check, active attempt, and TARGET side. A successful reply echoes `key` and returns `result: "found"` with `job_id`, `status`, and `cleaned`. Only a definitive `result: "absent"` permits submission. The adapter must provide authoritative lookup and idempotent submission by key. A scheduled check needs a successful, cleaned fixture job. Workflow links its key and ID to the receipt reference and Clawo evidence in `attempts.json`. Judge receipts keep `job_ids: []`. The scheduler fixture does not launch the Judge collector.
-
-Workflow takes `workflow.lock` before `.runtime.lock` and releases `.runtime.lock` before starting a scheduler or Judge subprocess. The ledger records scheduler state, receipt references, and evidence links. Only `run.json` records current candidate and active attempts. Only Judge publishes receipt bodies.
+Workflow takes `workflow.lock` before `.runtime.lock` and releases `.runtime.lock` before starting a TARGET bridge or Judge subprocess. The ledger records TARGET job state, receipt references, and evidence links. Judge receipts keep `job_ids: []`. Only `run.json` records the current candidate and active attempts. Only Judge publishes receipt bodies.
 
 ## Prerequisites for an isolated Docker run
 

@@ -175,6 +175,7 @@ def load(directory):
             "Workflow evidence mode differs from the frozen task")
     require(binding.get("write_paths"), "formal Workflow lacked frozen write paths")
     require(binding.get("scheduled_checks", []) == [], "formal Workflow uses target_bridge for scheduling")
+    safe(Path(binding["tool_cwd"]))
     require(verify_target_bridge(binding) == binding.get("target_bridge"),
             "trusted TARGET bridge changed")
     require(runner_config(binding["runner"]) == binding["runner"], "bound Clawo runtime changed")

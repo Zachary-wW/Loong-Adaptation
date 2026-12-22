@@ -53,8 +53,7 @@ def module(run_dir, name, *args, env=None, expected=0):
 
 
 def stage_source(run_dir):
-    # Workflow requires the candidate to be outside SOURCE. Copy the trusted
-    # entry points byte-for-byte so both trees can stay inside the ignored run.
+    # Workflow requires the candidate workspace to be outside SOURCE.
     source = run_dir / "source"
     for name in ("goal", "task", "judge", "scripts", "skills"):
         shutil.copytree(ROOT / name, source / name, ignore=shutil.ignore_patterns("__pycache__"))
@@ -69,7 +68,6 @@ def stage_inputs(run_dir):
     root = run_dir / "inputs"
     root.mkdir(mode=0o700)
     fixture = SmokeInputs()
-    # Keep the existing fixture assets and stubs under this run for delivery replay.
     storage = SimpleNamespace(name=str(root), cleanup=lambda: None)
     with patch("tests.cli_fixture.tempfile", SimpleNamespace(TemporaryDirectory=lambda **_: storage)):
         fixture.setUp()
@@ -133,8 +131,6 @@ def preparation(run_dir, fixture, *, prepared):
     with zipfile.ZipFile(dependency) as archive:
         check(archive.namelist() == ["cpu_score.py"] and
               archive.read("cpu_score.py") == DEPENDENCY.encode(), "offline dependency differs from owner source")
-    # An agent-prepared freeze must match independent preflight of the
-    # operator's approved analysis before Workflow consumes it.
     output = run_dir / "approved" if prepared else agent
     output.mkdir(exist_ok=True)
     inspection = output / "inspection"
@@ -394,7 +390,6 @@ def main():
     frozen = preparation(root, fixture, prepared=options.prepared)
     print("Inspect, formulate and CPU BASE prepare passed.", flush=True)
     judge, config, env = configure(root, fixture, package, codex)
-    # Clawo.state uses the same runner environment as the CLI subprocesses.
     with patch.dict(os.environ, env):
         directory, run = workflow(root, frozen, judge, config, env)
     print("Placement repair, CPU TARGET and Final Contract passed.", flush=True)

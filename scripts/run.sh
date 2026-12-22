@@ -8,7 +8,7 @@ case "${1-}" in
         exec "${MODELADAPTER_PYTHON:-python3}" -B -m task "$@"
         ;;
     *)
-        echo "Usage: scripts/run.sh {prepare|preflight} --task task.yaml --output RUN_DIR [--allow-fixture]" >&2
+        echo "Usage: scripts/run.sh {prepare|preflight} --task task.yaml --output RUN_DIR" >&2
         echo "       scripts/run.sh verify --frozen RUN_DIR" >&2
         echo "       scripts/run.sh target --frozen RUN_DIR --binding target-binding.json --output EVIDENCE_DIR" >&2
         echo "Use python3 -m goal.workflow start|status|resume|cancel for Clawo lifecycle commands." >&2

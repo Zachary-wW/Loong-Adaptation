@@ -99,7 +99,7 @@ Final Contract 只调用 `accept`，不新启 GPU；结单前复核候选仍有�
 
 Task 将 raw artifact、`invocation.json`、`gpu-guard.json` 和 `target-record.json` 原子发布为受保护证据；目录为 `0500`，文件为 `0400`，已有输出不复用。Judge 在 `official_target` 模式只读取并复核该证据，解析 `run.json.target`，核对 record、artifact、invocation、候选指纹和 GPU guard，不启动 candidate 或 GPU。历史 CPU 夹具记录用创建时的源码与环境复核。
 
-正式 TARGET 使用一个作业采集候选的全部训练观测。提交键绑定 `run_id`、`candidate_id`、快照摘要、确定性 `attempt_id` 和 `side=target`。Workflow 在提交前持久化请求，恢复时按原键查询。CPU 调度夹具另按检查和活动尝试分配键。BASE 在 Prepare 中执行，不经过 TARGET bridge。
+正式 TARGET 使用一个作业采集候选的全部训练观测。提交键绑定 `run_id`、`candidate_id`、快照摘要、确定性 `attempt_id` 和 `side=target`。Workflow 在提交前持久化请求，恢复时按原键查询。BASE 在 Prepare 中执行，不经过 TARGET bridge。
 
 Workflow 为正式 TARGET 计算 GPU 余额时，扣除冻结 BASE 摘要中的实际 GPU 用量和当前运行已提交 TARGET 作业的用量。失败作业已经消耗的 GPU 时间同样计入。GPU 小时和秒按十进制核算。恰好用完时允许收集已有结果，禁止再提交。跨运行的额外用量由任务所有者在新预算中扣除。
 

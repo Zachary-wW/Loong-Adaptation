@@ -1,4 +1,3 @@
-// Test-only setup and precision turns. Placement repair runs the native Clawo Goal.
 import assert from 'node:assert/strict';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { Server } from 'node:net';
