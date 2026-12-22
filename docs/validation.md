@@ -11,7 +11,7 @@ Loong-Adaptation 把“检查通过”和“可以运行”分开记录。源码
 | 历史回放 | `python3 -m scripts.delivery replay` | 归档记录在冻结身份下一致 | 当前源码或环境重新通过 |
 | 正式 TARGET | `python3 -m task target` 和 Judge | 当前候选在批准 GPU 环境中的受保护结果 | 未启用的 Scope 或 Eval |
 
-`local_fixture` 的每份回执都带 `formal_acceptance: false`。只有 `official_target` 的最终回执可以带 `formal_acceptance: true`。
+历史 `local_fixture` 回执保留生成时版本及 `formal_acceptance: false` 的结论。只有 `official_target` 的最终回执可以带 `formal_acceptance: true`。
 
 ## Workflow 检查顺序
 

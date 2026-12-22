@@ -7,7 +7,6 @@
 - Python 3.10 或更新版本。
 - `requirements.txt` 中的依赖。
 - 运行 Clawo Runner 集成测试时使用 Node.js 22 和 `@enderfga/claw-orchestrator@8.6.0`。
-- 运行 Linux namespace 测试时使用 operator 提供的 bubblewrap 和 `/usr/bin` 系统 Python。
 
 从仓库根目录安装依赖。
 
@@ -52,31 +51,24 @@ WORKFLOW_CLAWO_PACKAGE="$WORKFLOW_CLAWO_PACKAGE" \
 
 ```sh
 python3 -B -m unittest -v \
-  tests.workflow.test_workflow.WorkflowTests.test_start_status_final_and_protected_paths \
-  tests.workflow.test_workflow.WorkflowTests.test_graceful_shutdown_allows_resume_or_detached_cancel \
-  tests.workflow.test_workflow.WorkflowTests.test_cancel_and_offline_state_without_live_dispatch \
+  tests.workflow.test_workflow_target.TargetWorkflowTests.test_placement_repair_only_submits_corrected_target \
+  tests.workflow.test_workflow_target.TargetWorkflowTests.test_restart_reattaches_after_submit_without_second_call \
+  tests.workflow.test_workflow_target.TargetWorkflowTests.test_cancel_and_offline_state_without_live_dispatch \
   tests.workflow.test_workflow.WorkflowLocalTests.test_owner_exit_after_connect_only_retries_offline_reads
 ```
 
 在有 `lsof` 的机器上，可用 `lsof -nP -p "$RUNNER_PID"` 查看运行中进程的描述符。应能看到 `runner.sock`，没有 TCP 监听端口。任务结束后检查 socket 已消失，再用 `python3 -m goal.workflow status` 核对当前证据。详见[内核接入与验证](design/clawo-embedded.md)。
 
-Linux namespace 测试：
-
-```sh
-MODELADAPTER_TEST_BWRAP=/absolute/path/to/bwrap \
-  ./scripts/test.sh all
-```
-
-不设置这两个变量时，对应测试跳过。跳过结果不能当作通过。
+Clawo 集成测试需要配置上述包路径。运行结果中的跳过项需单独记录。
 
 ## 覆盖范围
 
 | 测试组 | 主要覆盖 |
 | --- | --- |
 | `tests/task` | Schema、路径、Preflight、Freeze、BASE 失败、TARGET 记录 |
-| `tests/judge` | Functional、Data、Numerics、Integrity、回执、过期和 CPU 隔离 |
+| `tests/judge` | Functional、Data、Numerics、Integrity、回执、过期和受保护证据 |
 | `tests/workflow` | Clawo Runner、候选快照、修复分流、Final、作业恢复和取消 |
-| `tests/integration` | Goal、Delivery、边界、原生 Goal 契约和回执重放 |
+| `tests/integration` | Goal、Delivery、边界、任务契约和交付回放 |
 | `recipes/*/tests` | 各模型包的 CPU 样本、绑定、采集和启动夹具 |
 
 边界测试会读取当前 recipe 目录和任务模板，动态检查公共模块是否导入 recipe 或写死模型名。扫描范围包括 `task/`、`judge/`、`goal/`、`scripts/` 和 `tests/` 下的 Python 文件。
@@ -92,16 +84,18 @@ python3 -B -m unittest discover -s tests/integration -t . -p 'test_*.py' -v
 
 Recipe 测试由脚本按目录发现。需要单独调试某个文件时，从仓库根目录使用 `unittest` 的 `discover -s`，不要把 recipe 名写成公共脚本默认值。
 
-## CPU Goal 与 Workflow
+## CPU Workflow 回归
 
-自动化回归使用夹具替代 Agent。以下手动示例需要配置实际 Agent 引擎，用于观察原生 Goal、阶段路由和受保护回执。
+测试通过正式的 Task、Workflow、Judge 接口，模拟 GPU 探测、训练执行和 Agent 改动。测试文件与产物均留在本地测试目录。以下用例分别覆盖落点回修、精度回修和拒绝旧候选响应。
 
-- [原生 CPU Goal](../goal/workflow/README.md#run-the-native-cpu-goal)
-- [两阶段 CPU 训练](../goal/workflow/README.md#run-both-training-skills-on-cpu)
+```sh
+python3 -B -m unittest -v \
+  tests.workflow.test_workflow_target.TargetWorkflowTests.test_placement_repair_only_submits_corrected_target \
+  tests.workflow.test_workflow_target.TargetWorkflowTests.test_numeric_failure_repairs_with_protected_target \
+  tests.workflow.test_workflow_target.TargetWorkflowTests.test_stale_candidate_response_is_rejected
+```
 
-两条路径都只产生 `local_fixture` 回执，不能证明实际模型迁移、生产隔离、调度或 GPU 环境满足正式验收要求。
-
-模型案例需要真实配置和挂载资产时，按照对应 recipe 的 CPU 说明运行。GigaBrain 0.7 的入口见 [GigaBrain 案例](../recipes/giga-brain07/README.md)。
+[GigaBrain CPU 短测](../tests/workflow/gigabrain-cpu-smoke.md)可选接入真实 Codex，观察依赖准备、Clawo 回修和报告导出。默认的自动化套件使用确定性替身。
 
 ## 故障排查
 
@@ -114,7 +108,6 @@ Recipe 测试由脚本按目录发现。需要单独调试某个文件时，从�
 | 输出目录已存在 | 使用新的运行目录，不覆盖已有 freeze 或证据 |
 | Python 模块缺失 | 重新安装 `requirements.txt` |
 | 容器中的模拟 `nvidia-smi` 超时 | 清除容器的 `BASH_ENV` 和 `ENV` 注入后再运行 |
-| Bubblewrap 用例跳过 | 设置 `MODELADAPTER_TEST_BWRAP` 为可信绝对路径 |
 
 ## 证据边界
 

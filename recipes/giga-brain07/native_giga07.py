@@ -193,17 +193,12 @@ def validate_config(config: Any, contract: dict[str, Any], config_path: str | Pa
         "contract.base_launch.env",
     )
     raw_allocation = launch_env.get("CUDA_VISIBLE_DEVICES")
-    if raw_allocation is None and contract.get("evidence_kind") == "local_fixture":
-        # CPU fixtures deliberately remove the CUDA allocation. They still
-        # exercise the same per-rank plan and never launch a GPU.
-        allocation = observed_gpu_ids
-    else:
-        if not isinstance(raw_allocation, str) or not raw_allocation.strip():
-            raise CaptureError("contract.base_launch.env.CUDA_VISIBLE_DEVICES is required")
-        try:
-            allocation = [int(item) for item in raw_allocation.split(",")]
-        except ValueError as exc:
-            raise CaptureError("contract GPU allocation must contain integer ordinals") from exc
+    if not isinstance(raw_allocation, str) or not raw_allocation.strip():
+        raise CaptureError("contract.base_launch.env.CUDA_VISIBLE_DEVICES is required")
+    try:
+        allocation = [int(item) for item in raw_allocation.split(",")]
+    except ValueError as exc:
+        raise CaptureError("contract GPU allocation must contain integer ordinals") from exc
     if len(allocation) != frozen["world_size"] or len(set(allocation)) != len(allocation):
         raise CaptureError("contract GPU allocation does not match frozen world_size")
     _same(observed_gpu_ids, allocation, "GPU ordinals")

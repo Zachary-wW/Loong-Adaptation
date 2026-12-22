@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- Task、Workflow 和 Judge 统一使用受保护的训练证据路径。CPU 回归在测试侧模拟外部执行，正式入口停用 `local_fixture` 和 `--allow-fixture`。复核旧冻结和测试记录时使用生成时的版本。
+
 - GigaBrain 0.7 的 CPU 采样、BASE 启动、TARGET CPU 检查及数值训练子进程统一使用原生 FSDP2 的每进程 2 线程设置。升级需重新采样、绑定和冻结，并绑定新采集包摘要。见 [GigaBrain 0.7 手册](recipes/giga-brain07/README.md#候选训练观测)。
 
 - GigaBrain 0.7 配方新增显式选项 `--explicit-next-token-prediction`。仅当原生 `models` 只含指向 owner checkpoint 的 `pretrained`，且该 checkpoint 的 `config.json` 已以布尔值启用 next-token prediction 时，精度和性能计划才写入该键，以触发原生 Trainer 重建和权重共享。审计记录配置摘要、覆盖和原因。额外构建会消耗初始化 RNG，使用派生计划前须重新确认输入、采样、绑定并通过 Prepare 生成新冻结。见 [BASE 配方](recipes/giga-brain07/BASE.md#plan-a-native-rebuild-for-shared-weights)。
@@ -16,7 +18,7 @@
 
 - 升级会改变 Task 的工具摘要。已冻结的任务请用创建时的代码版本和环境继续运行或复核，保留原始证据。新版本需在新目录重新预检、运行 BASE 并冻结，随后重新绑定 TARGET。不要改写旧记录的摘要。
 
-- 正式 TARGET 可显式绑定[部署方的隔离启动器](task/README.md#operator-launcher)。省略协议时沿用原有 Bubblewrap 绑定。`MODELADAPTER_TEST_BWRAP` 仅供 CPU 隔离测试使用，无法替换正式 GPU 启动器。
+- 正式 TARGET 可显式绑定[部署方的隔离启动器](task/README.md#operator-launcher)。省略协议时沿用原有 Bubblewrap 绑定。
 
 - `task.resources` 只检查命令所在环境的 GPU。原来使用 `--namespace`、`--selector` 或 `--resource-key` 的调用方需先用自己的工具选择工作环境，再在其中执行[相同的探测命令](task/README.md#discover-idle-gpus)。旧参数会报错退出。
 

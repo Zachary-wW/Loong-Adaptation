@@ -192,7 +192,7 @@ def validate(value):
     text(task["model"], "model")
     require(task["scope"] in ("train", "training"), "scope must be train or training")
     task["scope"] = "train"
-    require(task["evidence_kind"] in ("official_base", "local_fixture"), "invalid evidence_kind")
+    require(task["evidence_kind"] == "official_base", "BASE evidence_kind must be official_base")
     require(isinstance(task["base_paths"], list) and task["base_paths"], "base_paths must not be empty")
     for i, item in enumerate(task["base_paths"]):
         binding(item, f"base_paths[{i}]")
@@ -284,8 +284,8 @@ def validate_budget(task):
         require(isinstance(ids, list) and len(ids) == budget["gpus"] > 0 and
                 all(isinstance(uid, str) and uid.startswith("GPU-") for uid in ids)
                 and len(set(ids)) == len(ids), "base_launch.gpu_uuids must identify each GPU once")
-    if budget["gpus"] or "min_free_memory_mib" in budget:
-        integer(budget.get("min_free_memory_mib"), "budget.min_free_memory_mib", 1 if budget["gpus"] else 0)
+    require(budget["gpus"] > 0, "official_base training requires a positive GPU allocation")
+    integer(budget.get("min_free_memory_mib"), "budget.min_free_memory_mib", 1)
     integer(budget["max_base_runs"], "budget.max_base_runs", repetitions)
     integer(budget["max_repair_rounds"], "budget.max_repair_rounds")
     number(budget["max_gpu_hours"], "budget.max_gpu_hours")
@@ -294,5 +294,3 @@ def validate_budget(task):
     require(worst_wall <= budget["max_wall_seconds"], "BASE timeouts exceed max_wall_seconds")
     require(worst_wall * budget["gpus"] / 3600 <= budget["max_gpu_hours"],
             "BASE timeouts and GPU allocation exceed max_gpu_hours")
-    if task["evidence_kind"] == "official_base":
-        require(budget["gpus"] > 0, "official_base training requires a positive GPU allocation")

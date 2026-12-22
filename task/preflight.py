@@ -253,10 +253,10 @@ def check_write_scopes(contract):
     check_write_boundaries(writes, readonly_paths(contract))
 
 
-def preflight(task, task_path, output, *, allow_fixture=False):
+def preflight(task, task_path, output):
     origin = task_path.resolve().parent
-    require(task["evidence_kind"] != "local_fixture" or allow_fixture,
-            "local_fixture is not real BASE evidence; pass --allow-fixture only for local testing")
+    require(task["evidence_kind"] == "official_base" and task["budget"]["gpus"] > 0,
+            "BASE requires official_base and a positive GPU allocation")
     contract = dict(task)
     contract["base_paths"] = [identity(item, origin, "base_paths") for item in task["base_paths"]]
     base_roots = [Path(item["path"]) for item in contract["base_paths"]]
@@ -302,54 +302,50 @@ def preflight(task, task_path, output, *, allow_fixture=False):
     require(not any(overlaps(output, path) for path in readonly + [transplant, task_path.resolve()]),
             f"freeze output overlaps an input or TARGET: {output}")
     gpu_count = task["budget"]["gpus"]
-    if gpu_count:
-        executable = shutil.which("nvidia-smi")
-        require(executable is not None, "GPU preflight blocked: nvidia-smi is unavailable")
-        try:
-            gpu = subprocess.run([executable, "--query-gpu=index,uuid", "--format=csv,noheader"],
-                                 capture_output=True, text=True, timeout=10, check=True)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise TaskError(f"GPU preflight blocked: {exc}") from exc
-        rows = []
-        for raw in gpu.stdout.splitlines():
-            fields = [item.strip() for item in raw.split(",")]
-            require(len(fields) == 2 and fields[0].isdigit() and fields[1],
-                    "GPU preflight blocked: invalid inventory row")
-            rows.append((fields[0], fields[1]))
-        require(rows and len({index for index, _ in rows}) == len(rows) and
-                len({uuid for _, uuid in rows}) == len(rows),
-                "GPU preflight blocked: invalid or duplicate inventory identities")
-        by_index = {index: uuid for index, uuid in rows}
-        by_uuid = {uuid: index for index, uuid in rows}
-        visible = launch["env"].get("CUDA_VISIBLE_DEVICES", "").split(",")
-        require(all(visible) and len(visible) == gpu_count,
-                "CUDA_VISIBLE_DEVICES must explicitly name exactly budget.gpus devices")
-        selected = []
-        canonical = []
-        for device in visible:
-            if device.isdigit():
-                index = str(int(device))
-                require(index in by_index, f"GPU preflight blocked: unavailable device {device}")
-                canonical.append(index)
-                selected.append(by_index[index])
-            else:
-                require(device in by_uuid, f"GPU preflight blocked: unavailable device {device}")
-                canonical.append(device)
-                selected.append(device)
-        require(task["base_launch"].get("gpu_uuids", selected) == selected,
-                "GPU preflight blocked: allocation UUIDs changed since discovery")
-        require(len(set(selected)) == gpu_count, "GPU preflight blocked: duplicate physical GPU in CUDA_VISIBLE_DEVICES")
-        # Keep the task owner's selectors as container-local CUDA indices.
-        # NVML UUIDs are used only to prove physical uniqueness; this
-        # container's CUDA runtime accepts local indices but rejects the NVML
-        # UUID spelling. Canonicalize numeric spellings such as 00 to 0.
-        launch["env"]["CUDA_VISIBLE_DEVICES"] = ",".join(canonical)
-        contract["gpu_inventory"] = {"uuids": [uuid for _, uuid in rows],
-                                      "visible_devices": canonical,
-                                      "selected_uuids": selected}
-    else:
-        require(not launch["env"].get("CUDA_VISIBLE_DEVICES"), "zero-GPU fixture cannot expose CUDA devices")
-        contract["gpu_inventory"] = {"uuids": [], "visible_devices": []}
+    executable = shutil.which("nvidia-smi")
+    require(executable is not None, "GPU preflight blocked: nvidia-smi is unavailable")
+    try:
+        gpu = subprocess.run([executable, "--query-gpu=index,uuid", "--format=csv,noheader"],
+                             capture_output=True, text=True, timeout=10, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise TaskError(f"GPU preflight blocked: {exc}") from exc
+    rows = []
+    for raw in gpu.stdout.splitlines():
+        fields = [item.strip() for item in raw.split(",")]
+        require(len(fields) == 2 and fields[0].isdigit() and fields[1],
+                "GPU preflight blocked: invalid inventory row")
+        rows.append((fields[0], fields[1]))
+    require(rows and len({index for index, _ in rows}) == len(rows) and
+            len({uuid for _, uuid in rows}) == len(rows),
+            "GPU preflight blocked: invalid or duplicate inventory identities")
+    by_index = {index: uuid for index, uuid in rows}
+    by_uuid = {uuid: index for index, uuid in rows}
+    visible = launch["env"].get("CUDA_VISIBLE_DEVICES", "").split(",")
+    require(all(visible) and len(visible) == gpu_count,
+            "CUDA_VISIBLE_DEVICES must explicitly name exactly budget.gpus devices")
+    selected = []
+    canonical = []
+    for device in visible:
+        if device.isdigit():
+            index = str(int(device))
+            require(index in by_index, f"GPU preflight blocked: unavailable device {device}")
+            canonical.append(index)
+            selected.append(by_index[index])
+        else:
+            require(device in by_uuid, f"GPU preflight blocked: unavailable device {device}")
+            canonical.append(device)
+            selected.append(device)
+    require(task["base_launch"].get("gpu_uuids", selected) == selected,
+            "GPU preflight blocked: allocation UUIDs changed since discovery")
+    require(len(set(selected)) == gpu_count, "GPU preflight blocked: duplicate physical GPU in CUDA_VISIBLE_DEVICES")
+    # Keep the task owner's selectors as container-local CUDA indices.
+    # NVML UUIDs are used only to prove physical uniqueness; this
+    # container's CUDA runtime accepts local indices but rejects the NVML
+    # UUID spelling. Canonicalize numeric spellings such as 00 to 0.
+    launch["env"]["CUDA_VISIBLE_DEVICES"] = ",".join(canonical)
+    contract["gpu_inventory"] = {"uuids": [uuid for _, uuid in rows],
+                                  "visible_devices": canonical,
+                                  "selected_uuids": selected}
     contract["execution_boundary"] = {
         "mode": "trusted_local_prepare", "os_sandbox": False,
         "warning": "Declared writes and before/after input digests are checked. This is not OS isolation. Run only owner-reviewed BASE code; production permissions and launcher isolation are outside this check."}

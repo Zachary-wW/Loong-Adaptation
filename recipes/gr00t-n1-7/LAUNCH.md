@@ -32,6 +32,6 @@ Task runner 使用绑定的 Python 执行 `python -B launch_native.py --output-d
 
 运行时只重定向数据与输出路径。原生模型写入 attempt 内新建的 `native/`，原有 runner 日志留在 attempt 根。私有 cwd 将只读 `tokenizer` 目录呈现为 `nvidia/Cosmos-Reason2-2B`。Hugging Face 使用离线模式和本次私有缓存，数据工厂获得物理复制的元数据。设备挂载、文件权限和网络隔离由操作者的运行环境提供。
 
-有 GPU 的契约只支持单卡。原生 `TrainingArguments` 交给 Trainer 前，入口核对 `device.type == "cuda"` 和 `n_gpu == 1`。零 GPU 的本地夹具保留 CPU 路径。
+原生 BASE 只支持单卡。入口将原生 `TrainingArguments` 交给 Trainer 前，核对 `device.type == "cuda"` 和 `n_gpu == 1`。
 
 受检 Python 入口调用原生 `experiment.run`。进入训练前，入口核对重放得到的配置及原生 Trainer 参数，包括精度、seed、batch、累积、AdamW、余弦调度总步数和 warmup。原生调度总步数保持为批准的 `max_steps`，停止窗口由冻结的 rank 0 样本批次数限定。使用生成样本计划的同一份配置导出，入口从该配置读取计划 worker 数并核对 Trainer 与实际 DataLoader。窗口观测和数据视图退出校验都通过后，入口才写入三份 [BASE 原始产物](EVIDENCE.md)。Task runner 在进程退出后核验产物格式、资产与冻结契约，正式验收由独立流程处理。

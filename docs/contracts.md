@@ -1,6 +1,6 @@
 # 接口与验收协议
 
-本文定义[系统架构](design/implementation-plan.md)和交付协议。当前支持 `train` Scope 的 `local_fixture` CPU 回执，以及受保护 `official_target` TARGET 证据路径。任务准备见[任务 CLI 参考](../task/README.md)，两个训练 Skill 的 CPU 实跑入口见[两阶段 CPU 训练](../goal/workflow/README.md#run-both-training-skills-on-cpu)。
+本文定义[系统架构](design/implementation-plan.md)和训练交付协议。Task 使用 `official_base` 冻结 BASE，通过 `official_target` 发布受保护证据。CPU 回归入口见[本地验证](local-cpu-testing.md)。
 
 GigaBrain 3.5B 曾在真实 8 卡环境完成历史 Final Contract。该记录只能按归档身份回放，当前交付回放为 `BLOCKED`，当前验收为 `NOT_PROVEN`。子 Scope、生产级多租户候选 Sandbox、集群调度和长训恢复不在当前范围。测试中的 fake bubblewrap、fake `nvidia-smi` 和 CPU collector 不证明 GPU 结果。Clawo 上游已观察行为见[参考源码与探针记录](design/source-review.md)。
 
@@ -60,7 +60,7 @@ Task 原子发布 `freeze.json`、任务契约、BASE 产物清单和生成的 `
 
 Task 的 `target` 命令根据冻结任务和受保护绑定执行 collector，GPU 列表长度必须同时等于 `budget.gpus` 和 `training.world_size`。正式模式下 Judge 只读受保护证据。回执通过 `run_binding_digest` 绑定当前运行记录，初始快照摘要参与该绑定。证据字段和权限见 [Judge 记录规范](../judge/README.md#protected-runtime-records)。Workflow 在账本中关联作业、检查尝试和 Clawo Evidence，Judge 回执中的 `job_ids` 保持为空。
 
-`local_fixture` 的每个回执，包括 Final Contract，都必须有 `formal_acceptance: false`。只有受保护 `official_target` 证据完成 Functional、Data、Numerics、Integrity 且 Final Contract 验收成功时，Judge 才写入 `formal_acceptance: true`。这个标志绑定 Task 发布的 `target-record.json`、候选快照、冻结契约和当前尝试；CPU 测试不会产生真实 GPU 结论。
+只有受保护 `official_target` 证据完成 Functional、Data、Numerics、Integrity 且 Final Contract 验收成功时，Judge 才写入 `formal_acceptance: true`。这个标志绑定 Task 发布的 `target-record.json`、候选快照、冻结契约和当前尝试；CPU 测试不会产生真实 GPU 结论。
 
 Judge 按 `run + candidate + check + attempt` 唯一定位回执。Judge 持有该键的单写锁，校验产物后原子发布正文与摘要。恢复时校验已提交回执，补齐 Clawo 关联并返回原判定。显式重试创建新尝试，保留旧结果。Final Contract 以 Runtime 的当前候选和有效尝试为准，拒绝缺失、冲突、失效和跨版本回执。验收结论和运行状态落盘前核对候选仍为当前版本。
 
@@ -97,9 +97,9 @@ Final Contract 只调用 `accept`，不新启 GPU；结单前复核候选仍有�
 
 部署方在启用前验证实际隔离能力。Task 核对启动器身份并记录调用，Judge 和离线回放复核摘要。显式声明协议时还核对调用的程序、协议、采集器路径、设备顺序、检查项、重复序号和退出结果。摘要只能证明绑定文件的身份，无法证明操作系统实际阻止了越权访问。
 
-Task 将 raw artifact、`invocation.json`、`gpu-guard.json` 和 `target-record.json` 原子发布为受保护证据；目录为 `0500`，文件为 `0400`，已有输出不复用。Judge 在 `official_target` 模式只读取并复核该证据，解析 `run.json.target`，核对 record、artifact、invocation、候选指纹和 GPU guard，不启动 candidate 或 GPU。`local_fixture` 仍只允许零 GPU、`formal_acceptance: false`，不能作为真实 TARGET 证据。
+Task 将 raw artifact、`invocation.json`、`gpu-guard.json` 和 `target-record.json` 原子发布为受保护证据；目录为 `0500`，文件为 `0400`，已有输出不复用。Judge 在 `official_target` 模式只读取并复核该证据，解析 `run.json.target`，核对 record、artifact、invocation、候选指纹和 GPU guard，不启动 candidate 或 GPU。历史 CPU 夹具记录用创建时的源码与环境复核。
 
-正式 TARGET 使用一个作业采集候选的全部训练观测。提交键绑定 `run_id`、`candidate_id`、快照摘要、确定性 `attempt_id` 和 `side=target`。Workflow 在提交前持久化请求，恢复时按原键查询。CPU 调度夹具另按检查和活动尝试分配键。BASE 在 Prepare 中执行，不经过 TARGET bridge。
+正式 TARGET 使用一个作业采集候选的全部训练观测。提交键绑定 `run_id`、`candidate_id`、快照摘要、确定性 `attempt_id` 和 `side=target`。Workflow 在提交前持久化请求，恢复时按原键查询。BASE 在 Prepare 中执行，不经过 TARGET bridge。
 
 Workflow 为正式 TARGET 计算 GPU 余额时，扣除冻结 BASE 摘要中的实际 GPU 用量和当前运行已提交 TARGET 作业的用量。失败作业已经消耗的 GPU 时间同样计入。GPU 小时和秒按十进制核算。恰好用完时允许收集已有结果，禁止再提交。跨运行的额外用量由任务所有者在新预算中扣除。
 

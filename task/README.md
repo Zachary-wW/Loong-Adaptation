@@ -9,7 +9,7 @@ Success exits 0. Invalid, unbound, failed, incomplete, or changed inputs exit 2 
 Use [Workflow](../goal/workflow/README.md) for orchestration. Task owns preflight, BASE preparation, freeze verification and TARGET collection.
 
 The CLI requires Python 3.10 or newer and the dependencies in `requirements.txt`.
-Local task fixtures require `evidence_kind: local_fixture` and `--allow-fixture`.
+Task requires an `official_base` contract with an explicit GPU allocation.
 Their freeze and GOAL retain that label. A fixture result is not evidence of a real BASE run or formal acceptance.
 `official_target` evidence is produced only by `target` from an `official_base` freeze with a positive GPU budget.
 The Task result itself has `formal_acceptance: false`; only the Judge can publish a formal receipt after reading the protected evidence.
@@ -230,7 +230,7 @@ Use the candidate ID from the Runtime record. Managed Workflow derives it from t
 The Task uses the smaller of the frozen wall limit and GPU seconds divided by allocated GPUs. The [Workflow bridge](../goal/workflow/README.md#formal-target-workflow) also supplies `MODELADAPTER_TARGET_DEADLINE` as an absolute Unix timestamp to shorten the window to the remaining allowance. The supervisor enforces that cutoff independently of Workflow polling. Standalone callers must account for previous allocations themselves.
 
 Before the collector runs, `task.runner.check_gpu_launch` writes `gpu-guard.json` and rejects busy, mismapped, or undersized GPUs.
-The operator supplies a protected isolation executable outside the candidate snapshot. Task verifies the executable and its digest at binding, before each invocation and again before publication. The GPU path ignores `MODELADAPTER_TEST_BWRAP`. Unknown protocols, launcher failures and missing evidence block publication. There is no automatic fallback.
+The operator supplies a protected isolation executable outside the candidate snapshot. Task verifies the executable and its digest at binding, before each invocation and again before publication. Unknown protocols, launcher failures and missing evidence block publication. There is no automatic fallback.
 
 For each check and declared numeric repetition, the collector writes `functional/run-001/functional.json`, `data/run-001/{data.json,samples.json}`, or `numerics/run-00N/{effective.json,samples.json,metrics.jsonl}`.
 Each run also has `invocation.json`, `stdout.log`, and `stderr.log`.
@@ -278,4 +278,4 @@ From the repository root, run the metric round trips and rejection tests:
 python3 -B -m unittest discover -s tests/task -t . -p 'test_metric_contract.py' -v
 ```
 
-The tests create independent local inputs and run `scripts/run.sh preflight --task TASK --output NEW_RUN --allow-fixture`, then `scripts/run.sh prepare` with the same arguments, then `scripts/run.sh verify --frozen NEW_RUN`. The collectors run as real CPU subprocesses. The results establish fixture behavior only, not GPU behavior, TARGET equivalence, or formal acceptance.
+The tests supply a synthetic BASE collector and device inventory under a temporary directory. They run the production preflight, prepare, and verify commands. The resulting records belong to the test and provide no deployment or training evidence.

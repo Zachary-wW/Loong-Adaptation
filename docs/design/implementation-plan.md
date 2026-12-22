@@ -83,7 +83,7 @@ Task 支持 `train`，`training` 保留为别名。冻结阶段为 `adaptation` 
 - GPU 数、GPU-hours、墙钟、BASE 次数和修复轮数。
 - 相对转换、写入范围、冻结输出和不可变输入之间的边界。
 
-路径、摘要、未知字段、重复 YAML key、预算和正式证据模式都不能由候选自行放宽。`local_fixture` 只允许零 GPU 和 `formal_acceptance: false`。正式 TARGET 证据必须由 `task target` 从 `official_base` freeze 生成。
+路径、摘要、未知字段、重复 YAML key、预算和正式证据模式都不能由候选自行放宽。本地 CPU 回归从测试侧替代外部训练执行。正式 TARGET 证据必须由 `task target` 从 `official_base` freeze 生成。
 
 ## 适配与精度
 

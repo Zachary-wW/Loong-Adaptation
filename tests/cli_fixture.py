@@ -84,11 +84,46 @@ print('local fixture completed')
 '''
 
 
+GPU_STUB = '''\
+#!/bin/dash
+case "$*" in
+  *memory.used*) printf '%s\\n' "${GPU_ROWS:-0,GPU-fixture-zero,0,8192,8192,0
+1,GPU-fixture-one,8192,16384,24576,0}" ;;
+  *index,uuid*) printf '%s\\n' "${GPU_UUIDS:-0,GPU-fixture-zero
+1,GPU-fixture-one}" ;;
+  *compute-apps*) : ;;
+esac
+'''
+
+def gpu_environment(binaries: Path) -> dict:
+    binaries.mkdir(parents=True, exist_ok=True)
+    stub = binaries / "nvidia-smi"
+    stub.write_text(GPU_STUB)
+    stub.chmod(0o755)
+    return {**os.environ, "PATH": str(binaries) + os.pathsep + os.environ.get("PATH", ""),
+            "MODELADAPTER_PYTHON": sys.executable}
+
+
+def write_stub_gpu_guard(inventory, floor, directory):
+    observation = {
+        "status": "idle", "requested_devices": inventory["visible_devices"],
+        "selected_uuids": inventory["selected_uuids"], "selected_compute_apps": [],
+        "min_free_memory_mib": floor, "performance_may_be_affected": False,
+        "selected_rows": [{"uuid": uuid, "memory_free_mib": floor, "utilization_gpu_percent": 0}
+                          for uuid in inventory["selected_uuids"]],
+    }
+    (directory / "gpu-guard.json").write_text(json.dumps(observation))
+    return observation
+
+
 class CliFixture(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="loong-adaptation-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
+        self.bin = self.root / "fixture-bin"
+        self.cli_env = gpu_environment(self.bin)
+        self.gpu_stub = self.bin / "nvidia-smi"
         self.base = self.root / "base"
         self.base.mkdir()
         self.entry = self.base / "native.py"
@@ -108,7 +143,7 @@ class CliFixture(unittest.TestCase):
                "version": "fixture-environment-v1", "manifest": binding(self.asset_root / "manifest")}
         self.task = {
             "schema_version": "2", "task_id": "fixture-train", "model": "local-fixture",
-            "scope": "train", "evidence_kind": "local_fixture",
+            "scope": "train", "evidence_kind": "official_base",
             "base_paths": [binding(self.base)], "transplant_path": str(self.target),
             "landing_dir": "model", "write_paths": ["model", "WORK_LOG.md"],
             "base_env": copy.deepcopy(env), "target_env": copy.deepcopy(env),
@@ -117,7 +152,7 @@ class CliFixture(unittest.TestCase):
             "base_launch": {"entrypoint": str(self.entry), "cwd": str(self.base),
                 "args": ["--output", "{output_dir}", "--config", "{config}", "--seed", "{seed}",
                          "--start-step", "{start_step}", "--steps", "{steps}"],
-                "env": {}, "timeout_seconds": 2, "artifacts": []},
+                "env": {"CUDA_VISIBLE_DEVICES": "0"}, "timeout_seconds": 2, "artifacts": []},
             "target_launch": {"status": "pending_candidate", "framework": "fixture-framework",
                 "entrypoint_constraint": "Native framework inside a fixed candidate", "bind_before": "formal_acceptance"},
             "training": {"seed": 42, "precision": "fp32", "micro_batch_size": 1, "world_size": 1,
@@ -129,7 +164,7 @@ class CliFixture(unittest.TestCase):
             "comparison": {"base_repetitions": 2, "target_repetitions": 1,
                            "rule": {"kind": "absolute_difference", "metric": "loss",
                                     "atol": 0, "inclusive": True}},
-            "budget": {"gpus": 0, "max_base_runs": 2, "max_gpu_hours": 0,
+            "budget": {"gpus": 1, "min_free_memory_mib": 4096, "max_base_runs": 2, "max_gpu_hours": 1,
                        "max_wall_seconds": 5, "max_repair_rounds": 1}}
         self.save()
 
@@ -139,20 +174,18 @@ class CliFixture(unittest.TestCase):
     def mode(self, mode):
         self.config.write_text(json.dumps({"mode": mode}))
 
-    def command(self, command="prepare", *, fixture=True, output=None):
+    def command(self, command="prepare", *, output=None):
         args = [str(RUN), command]
         if command == "verify":
             args += ["--frozen", str(output or self.output)]
         else:
             args += ["--task", str(self.task_path), "--output", str(output or self.output)]
-            if fixture:
-                args.append("--allow-fixture")
         return args
 
-    def cli(self, command="prepare", *, expected=0, fixture=True, output=None, env=None):
-        result = subprocess.run(self.command(command, fixture=fixture, output=output), cwd=self.root,
+    def cli(self, command="prepare", *, expected=0, output=None, env=None):
+        result = subprocess.run(self.command(command, output=output), cwd=self.root,
                                 capture_output=True, text=True, timeout=15,
-                                env={**os.environ, **env} if env else None)
+                                env={**self.cli_env, **(env or {})})
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
 

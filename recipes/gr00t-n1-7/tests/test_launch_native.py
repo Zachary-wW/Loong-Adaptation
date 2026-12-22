@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -10,8 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from task import runner
+from tests.cli_fixture import write_stub_gpu_guard
 from task.preflight import fingerprint
-from task.runner import collect
 from task.schema import canonical
 
 
@@ -163,13 +164,13 @@ run(configure(tyro.cli(None)))
             learning_rate=0.01, weight_decay=0.1, adam_beta1=0.9, adam_beta2=0.999,
             adam_epsilon=1e-8, max_grad_norm=1.0, max_steps=31,
             lr_scheduler_type="cosine", lr_scheduler_kwargs={}, warmup_ratio=0.1,
-            get_warmup_steps=lambda steps: 4, report_to=[],
+            get_warmup_steps=lambda steps: 4, report_to=[], device=SimpleNamespace(type="cuda"), n_gpu=1,
         )
         self.contract = {
             "base_paths": [{"path": str(self.upstream)}, {"path": str(RECIPE)}],
             "base_launch": {"entrypoint": str(RECIPE / "launch_native.py"), "artifacts": []},
             "metrics": {"total_loss": {"required": True}},
-            "budget": {"gpus": 0},
+            "budget": {"gpus": 1},
             "training": {
                 "seed": 41, "precision": "bf16", "world_size": 1, "micro_batch_size": 1,
                 "step_unit": "global_optimizer_step", "start_step": 0, "steps": 2,
@@ -269,8 +270,8 @@ run(configure(tyro.cli(None)))
     def test_runner_entry_executes_only_checked_native_flow_and_publishes_after_exit(self):
         self.launch()
         self.assertEqual(self.events, ["view", "window", "native run", "window checked", "view checked"])
-        self.assertEqual([row["metrics"]["total_loss"] for row in collect(self.output, self.contract)],
-                         [0.5, 0.25])
+        rows = (json.loads(line) for line in (self.output / "metrics.jsonl").read_text().splitlines())
+        self.assertEqual([row["metrics"]["total_loss"] for row in rows], [0.5, 0.25])
         self.assertEqual((self.assets["dataset"] / "meta/tasks.jsonl").read_text(), "original\n")
 
     def test_gpu_contract_rejects_cpu_trainer_before_use(self):
@@ -390,11 +391,14 @@ run(configure(tyro.cli(None)))
         self.assertFalse((self.output / "effective.json").exists())
 
     def test_run_base_can_dispatch_entry_and_collect_with_an_offline_process_double(self):
-        self.contract.update(schema_version="2", evidence_kind="local_fixture",
+        self.contract.update(schema_version="2", evidence_kind="official_base",
                              comparison={"base_repetitions": 1}, base_env={"python": sys.executable})
-        self.contract["budget"].update(max_wall_seconds=30, max_gpu_hours=0)
+        self.contract["budget"].update(max_wall_seconds=30, max_gpu_hours=1, min_free_memory_mib=4096)
+        self.contract["gpu_inventory"] = {"visible_devices": ["0"], "selected_uuids": ["GPU-unit"]}
+
         self.contract["base_launch"].update(
-            args=["--output-dir", "{output_dir}"], cwd=str(RECIPE), env={}, timeout_seconds=20,
+            args=["--output-dir", "{output_dir}"], cwd=str(RECIPE),
+            env={"CUDA_VISIBLE_DEVICES": "0"}, timeout_seconds=20,
         )
         self.bind_contract()
 
@@ -409,6 +413,7 @@ run(configure(tyro.cli(None)))
 
         with patch.object(runner, "check_identities") as identity, \
              patch.object(runner.subprocess, "Popen", side_effect=process), \
+             patch.object(runner, "check_gpu_launch", side_effect=write_stub_gpu_guard), \
              patch.object(runner.os, "killpg", side_effect=ProcessLookupError):
             summary = runner.run_base(self.contract, self.root / "baseline", self.contract_path)
         self.assertEqual(summary["base_invocations"], 1)

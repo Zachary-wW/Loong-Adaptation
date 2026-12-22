@@ -69,7 +69,6 @@ class MetricContractTests(CliFixture):
         metric, asset, count = self.setup_collector(second=second)
         preview = json.loads(self.cli("preflight").stdout)
         self.assertFalse(self.output.exists())
-        self.assertIn("allow-fixture", self.cli("preflight", fixture=False, expected=2).stderr)
         self.assertFalse(json.loads(self.cli().stdout)["formal_acceptance"])
 
         def read(relative):
@@ -84,7 +83,7 @@ class MetricContractTests(CliFixture):
         self.assertEqual(contract["comparison"], self.task["comparison"])
         self.assertEqual(contract["metrics"], self.task["metrics"])
         self.assertEqual(summary["base_invocations"], count)
-        self.assertEqual(summary["evidence_kind"], "local_fixture")
+        self.assertEqual(summary["evidence_kind"], "official_base")
         self.assertFalse(summary["determinism_confirmed"])
         values = []
         for index in range(1, count + 1):
@@ -93,7 +92,7 @@ class MetricContractTests(CliFixture):
             self.assertEqual(invocation["argv"][2], str(self.entry))
             self.assertEqual(invocation["argv"][6], str(self.config))
             self.assertEqual(invocation["side"], "BASE")
-            self.assertEqual(invocation["evidence_kind"], "local_fixture")
+            self.assertEqual(invocation["evidence_kind"], "official_base")
             self.assertEqual(read(f"{attempt}/effective.json")["assets"],
                              {asset: hashlib.sha256(self.config.read_bytes()).hexdigest()})
             records = [json.loads(line) for line in (self.output / attempt / "metrics.jsonl").read_text().splitlines()]
@@ -145,7 +144,7 @@ class MetricContractTests(CliFixture):
             (("comparison", "base_repetitions"), 3, "budget.max_base_runs"),
             (("assets", "steps"), original["assets"]["recipe"], "collides with built-in"),
             (("training", "lr_capture"), "legacy", "unknown fields"),
-            (("evidence_kind",), "official_base", "requires a positive GPU allocation"),
+            (("budget", "gpus"), 0, "requires a positive GPU allocation"),
         ):
             with self.subTest(keys=keys, error=error):
                 self.task = deepcopy(original)

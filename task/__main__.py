@@ -15,7 +15,6 @@ def main(argv=None):
         action = sub.add_parser(command)
         action.add_argument("--task", type=Path, required=True)
         action.add_argument("--output", type=Path, required=True, help="new immutable run directory (never overwritten)")
-        action.add_argument("--allow-fixture", action="store_true", help="local tests only; not live BASE acceptance")
     action = sub.add_parser("verify")
     action.add_argument("--frozen", type=Path, required=True)
     action = sub.add_parser("target")
@@ -41,7 +40,7 @@ def main(argv=None):
             record = verify(args.frozen)
             print(json.dumps({"status": "VERIFIED", "task_id": record["task_id"], "frozen": str(args.frozen.resolve())}))
         else:
-            contract = preflight(load(args.task), args.task, args.output, allow_fixture=args.allow_fixture)
+            contract = preflight(load(args.task), args.task, args.output)
             if args.command == "preflight":
                 print(json.dumps({"status": "PREFLIGHT_OK", "task_id": contract["task_id"],
                                   "contract_digest": digest(contract), "evidence_kind": contract["evidence_kind"],

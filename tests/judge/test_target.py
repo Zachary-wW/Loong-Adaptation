@@ -5,18 +5,15 @@ real GPU is neither required nor exercised here; the tests establish the
 binding and publication rules only.
 """
 
-import dataclasses
 import hashlib
 import json
-import os
 import shutil
 import time
 from pathlib import Path
-from unittest.mock import patch
 
-from judge.bindings import FIXTURE, TARGET, judge_digest, load_run, snapshot_digest
+from judge.bindings import TARGET, judge_digest, load_run, snapshot_digest
 from judge.model import CHECKS, FINAL, Request, Status
-from judge.receipts import Slot, binding
+from judge.receipts import lock
 from judge.service import accept, verify
 from task import TaskError
 from task.preflight import sha256_file
@@ -38,7 +35,9 @@ class TargetJudgeFixture(TargetFixture):
 
     def setUp(self):
         super().setUp()
-        self.evidence = self.prepare_target()
+        self.collector_marker = self.root / "collector-ran"
+        self.evidence = self.prepare_target(self.collector_marker)
+        self.collector_marker.unlink()
         self.target_record = json.loads((self.evidence / "target-record.json").read_text())
         self.candidate_id = self.target_record["candidate_id"]
         self.protected = self.root / "protected"
@@ -86,11 +85,11 @@ class TargetJudgeFixture(TargetFixture):
         root.chmod(0o700)
 
     def write_run(self) -> None:
-        path = self.runtime / "run.json"
-        if path.exists():
-            path.chmod(0o600)
-        path.write_bytes(canonical(self.run_record))
-        path.chmod(0o400)
+        with lock(self.runtime / ".runtime.lock"):
+            path = self.runtime / "run-next.json"
+            path.write_bytes(canonical(self.run_record))
+            path.chmod(0o400)
+            path.replace(self.runtime / "run.json")
 
     def request(self, check: str = CHECKS[0]) -> Request:
         return Request(self.task["task_id"], "run-1", self.candidate_id, check)
@@ -99,8 +98,12 @@ class TargetJudgeFixture(TargetFixture):
         return load_run(self.runtime, self.request())
 
     def verify_all(self):
-        with patch("judge.checks.launch", side_effect=AssertionError("collector launch attempted")):
-            return {check: verify(self.runtime, self.request(check)) for check in CHECKS}
+        results = {check: verify(self.runtime, self.request(check)) for check in CHECKS}
+        self.assertFalse(self.collector_marker.exists())
+        return results
+
+
+class TargetEvidenceTest(TargetJudgeFixture):
 
     def test_load_run_accepts_protected_target_evidence(self):
         run = self.load()
@@ -133,14 +136,6 @@ class TargetJudgeFixture(TargetFixture):
         self.assertEqual(receipt["body"]["evidence_kind"], TARGET)
         self.assertTrue(receipt["body"]["formal_acceptance"])
         self.assertEqual(final, accept(self.runtime, self.request(FINAL)))
-
-    def test_fixture_receipt_is_not_formal(self):
-        run = self.load()
-        slot = Slot(self.runtime / "receipts" / self.candidate_id / FINAL / "first",
-                    run.attempts[FINAL])
-        body = binding(dataclasses.replace(run, mode=FIXTURE, target=None), FINAL, slot)
-        self.assertEqual(body["evidence_kind"], FIXTURE)
-        self.assertFalse(body["formal_acceptance"])
 
     def test_tampered_artifact_is_rejected(self):
         run = self.load()
@@ -210,3 +205,33 @@ class TargetJudgeFixture(TargetFixture):
         self.assertTrue(accept(self.runtime, self.request(FINAL)).formal_acceptance)
         self.assertEqual(tree_state(self.evidence), before_target)
         self.assertEqual(tree_state(self.snapshot), before_snapshot)
+
+
+class TargetObservationsTest(TargetJudgeFixture):
+    def make_collector(self, marker=None):
+        path = super().make_collector(marker)
+        with path.open("a") as stream:
+            stream.write("""
+if args.check_id == "functional":
+    (out / "functional.json").write_text(json.dumps({"status": "PASS"}))
+if args.check_id == "data":
+    (out / "samples.json").write_text(json.dumps(
+        {rank: shard[::-1] for rank, shard in training["sample_ids_by_rank"].items()}))
+if args.check_id == "numerics":
+    training["seed"] += 1
+    (out / "effective.json").write_text(json.dumps({"training": training, "assets": assets}))
+""")
+        return path
+
+    def test_bound_observations_can_still_fail_the_checks(self):
+        results = self.verify_all()
+        self.assertEqual(results["functional"].status, Status.INCONCLUSIVE)
+        self.assertEqual(results["data"].status, Status.FAIL)
+        self.assertIn("order differ", results["data"].reason)
+        self.assertEqual(results["numerics"].status, Status.INCONCLUSIVE)
+        self.assertIn("effective training/assets differ", results["numerics"].reason)
+        self.assertEqual(results["integrity"].status, Status.PASS)
+        final = accept(self.runtime, self.request(FINAL))
+        self.assertEqual(final.status, Status.FAIL)
+        self.assertIsNone(final.receipt)
+        self.assertFalse(final.formal_acceptance)

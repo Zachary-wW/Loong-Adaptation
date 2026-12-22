@@ -79,6 +79,10 @@ def main():
         print(canonical(read(state_path)).decode(), end="")
         return 0
 
+    state_path.parent.mkdir(mode=0o700, exist_ok=True)
+    with (state_path.parent / "submissions.jsonl").open("a") as log:
+        log.write(json.dumps(request["key"]) + "\n")
+
     if state_path.exists():
         print(canonical(read(state_path)).decode(), end="")
         return 0

@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from task.preflight import fingerprint, sha256_file
-from tests.cli_fixture import ROOT, CliFixture
+from tests.cli_fixture import GPU_STUB, ROOT, CliFixture
 
 
 PORTABLE_RUNNER = r'''
@@ -148,17 +148,6 @@ else:
     (out / "metrics.jsonl").write_text("".join(json.dumps(row) + "\\n" for row in rows))
 '''
 
-GPU_STUB = '''\
-#!/bin/dash
-case "$*" in
-  *memory.used*) printf '%s\\n' "${GPU_ROWS:-0,GPU-fixture-zero,0,8192,8192,0
-1,GPU-fixture-one,8192,16384,24576,0}" ;;
-  *index,uuid*) printf '%s\\n' "${GPU_UUIDS:-0,GPU-fixture-zero
-1,GPU-fixture-one}" ;;
-  *compute-apps*) : ;;
-esac
-'''
-
 BWRAP_HELPER = '''\
 import os
 import sys
@@ -217,13 +206,7 @@ class TargetFixture(CliFixture):
 
     def setUp(self):
         super().setUp()
-        self.bin = self.root / "bin"
-        self.bin.mkdir()
-        self.gpu_stub = self.bin / "nvidia-smi"
-        self.write_exec(self.gpu_stub, GPU_STUB)
-        self.target_env = {**os.environ,
-                           "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", ""),
-                           "MODELADAPTER_PYTHON": sys.executable}
+        self.target_env = self.cli_env
         self.entry.write_text(BASE)
         self.config.write_text(json.dumps({"mode": "ok"}))
         self.task.update({

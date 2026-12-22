@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from task.runner import collect
+from tests.cli_fixture import write_stub_gpu_guard
 
 
 RECIPE = str(Path(__file__).resolve().parents[1])
@@ -82,9 +83,12 @@ class NativeEvidenceTests(unittest.TestCase):
                 "total_loss": {"required": True, "semantics": "native backward argument"},
                 "optional": {"required": False, "semantics": "unused fixture metric"},
             },
-            "budget": {"gpus": 0},
+            "budget": {"gpus": 1, "min_free_memory_mib": 4096},
+            "gpu_inventory": {"visible_devices": ["0"], "selected_uuids": ["GPU-unit"]},
             "base_launch": {"artifacts": []},
         }
+        write_stub_gpu_guard(self.contract["gpu_inventory"], 4096, self.output)
+        self.logs["gpu-guard.json"] = (self.output / "gpu-guard.json").read_bytes()
 
     def write(self, **overrides):
         kwargs = dict(contract=self.contract, training_args=self.args,

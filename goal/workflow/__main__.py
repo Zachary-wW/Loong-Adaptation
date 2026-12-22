@@ -14,7 +14,7 @@ SOURCE = ENTRY.parents[2]
 if not __package__:
     sys.path.insert(0, str(SOURCE))
 
-from judge.bindings import FIXTURE, TARGET, judge_digest, run_directory as judge_directory, subdir
+from judge.bindings import TARGET, judge_digest, run_directory as judge_directory, subdir
 from judge.model import identifier, sha256
 from task import TaskError, freeze
 from task.schema import canonical
@@ -43,34 +43,11 @@ def run_directory(root, run_id, *, create=False):
     return subdir(root, "runs", run_id, create=True) if create else judge_directory(str(root), run_id)
 
 
-def command(argv, cwd, extra_files):
-    require(isinstance(argv, list) and argv and all(isinstance(x, str) and x and "\x00" not in x for x in argv),
-            "configured command must be a nonempty argv array")
-    require(Path(argv[0]).is_absolute() and Path(argv[0]).is_file(), "command executable must be an absolute file")
-    require(isinstance(extra_files, list), "command file bindings must be an array")
-    bound = [safe(Path(name)) for name in extra_files]
-    require(all(p.is_file() for p in bound), "missing configured command file")
-    files = {str(path.absolute()): sha(path.read_bytes()) for path in [*bound, *(cwd / value for value in argv)]
-             if path.is_file()}
-    return {"argv": argv, "files": files}
-
-
 def overlaps(a, b):
     return a.is_relative_to(b) or b.is_relative_to(a)
 
 
-def prepare_candidate(directory, binding, task, collector, expected, sandbox):
-    if binding["evidence_kind"] == FIXTURE:
-        require(task["evidence_kind"] == FIXTURE and task["budget"]["gpus"] == 0,
-                "local fixture requires evidence_kind: local_fixture and zero GPUs")
-        require(sandbox is None or isinstance(sandbox, dict), "invalid CPU sandbox")
-    else:
-        require(binding["evidence_kind"] == TARGET
-                and task["evidence_kind"] == "official_base"
-                and task["budget"]["gpus"] > 0,
-                "managed formal training requires official_base and a positive GPU allocation")
-        require("target_bridge" in binding, "formal Workflow lacks a trusted TARGET bridge")
-        require(sandbox is None, "official_target Workflow does not use the CPU fixture sandbox")
+def prepare_candidate(directory, binding, task, collector, expected):
     frozen = Path(binding["frozen"])
     freeze.verify(frozen)
     require(not any((directory / name).exists() for name in ("run.json", "collector.py", "snapshots")),
@@ -90,9 +67,7 @@ def prepare_candidate(directory, binding, task, collector, expected, sandbox):
          "workflow_digest": binding["workflow_digest"], "expected": expected,
          "collector": {"sha256": sha(path.read_bytes()), "timeout_seconds": binding["collector_timeout"]},
          "current_candidate": current, "attempts": {},
-         **({"baseline_snapshot_digest": current["snapshot_digest"]}
-            if binding["evidence_kind"] == TARGET else {}),
-         **({"cpu_sandbox": sandbox} if sandbox is not None else {})})
+         "baseline_snapshot_digest": current["snapshot_digest"]})
     if "placement" in task:
         binding["placement_digest"] = sha(canonical(task["placement"]))
     binding["workspace_baseline"] = baseline
@@ -107,52 +82,38 @@ def start(args, directory):
     require(not ({"judge_argv", "judge_files"} & config.keys()), "Judge command is fixed; remove legacy Judge config")
     root = directory.parent.parent
     task = read(frozen / "task.yaml")
-    evidence_kind = TARGET if task["evidence_kind"] == "official_base" else FIXTURE
+    require(task["evidence_kind"] == "official_base" and task["budget"]["gpus"] > 0,
+            "managed formal training requires official_base and a positive GPU allocation")
+    require("collector" in config, "formal TARGET Workflow requires a managed collector")
+    require("target_bridge" in config, "formal Workflow requires an explicit target_bridge configuration")
+    require("cpu_sandbox" not in config, "CPU sandbox fixtures belong in tests")
+    require(config.get("scheduled_checks", []) == [] and "scheduler_argv" not in config,
+            "formal Workflow uses target_bridge for scheduling")
     binding = {"root": str(root), "run_dir": str(directory), "run_id": args.run_id,
                "task_id": identifier(task["task_id"], "task_id"),
                "frozen": str(frozen), "workflow_digest": fingerprint(),
-               "evidence_kind": evidence_kind}
-    managed = "collector" in config
+               "evidence_kind": TARGET}
     if "rsi_policy" in config:
-        require(managed, "RSI hints require a managed candidate")
         binding["rsi_policy"] = validate_policy(config["rsi_policy"])
     checks = task["required_checks"]
     require(task["stages"] == list(STAGES), "only the frozen train workflow is supported")
     checks = [ident(check) for check in checks if check != FINAL]
     cwd = Path(task["transplant_path"]).resolve(strict=True)
     tool_cwd = safe(Path(config.get("tool_cwd", str(SOURCE))))
-    scheduler_files = config.get("scheduler_files", [])
-    scheduled = config.get("scheduled_checks", [])
-    require(isinstance(scheduled, list) and set(scheduled) <= set(checks), "scheduled check is not required")
-    scheduler = command(config["scheduler_argv"], tool_cwd, scheduler_files) if scheduled else None
     python = sys.executable
-    protected = [root, frozen, tool_cwd, SOURCE, Path(python).resolve(), Path(args.config).resolve()]
-    if scheduler:
-        protected.extend(Path(p).resolve() for p in scheduler["files"])
-    if evidence_kind == TARGET:
-        require(managed, "formal TARGET Workflow requires a managed collector")
-    if managed:
-        collector = safe(Path(config["collector"]["path"]))
-        require(collector.is_file(), "missing trusted collector")
-        protected.append(collector)
-        require(not scheduled, "managed CPU training does not submit jobs")
-        if evidence_kind == TARGET:
-            require("target_bridge" in config,
-                    "formal Workflow requires an explicit target_bridge configuration")
-            bridge = configure_target_bridge(config["target_bridge"])
-            binding["target_bridge"] = bridge
-            if bridge["transport"] == "stdio":
-                binding["shared_collector"] = str(collector)
-            protected.extend(Path(path).resolve() for path in bridge["files"])
-            protected.append(Path(bridge["provisioning"]))
-            evidence_root = Path(bridge["evidence_root"])
-            require(not overlaps(evidence_root, root)
-                    and not overlaps(evidence_root, frozen)
-                    and not overlaps(evidence_root, cwd),
-                    "TARGET evidence root overlaps trusted storage or the candidate")
-        else:
-            require("target_bridge" not in config,
-                    "local fixture Workflow cannot bind a formal TARGET bridge")
+    collector = safe(Path(config["collector"]["path"]))
+    require(collector.is_file(), "missing trusted collector")
+    protected = [root, frozen, tool_cwd, SOURCE, Path(python).resolve(),
+                 Path(args.config).resolve(), collector]
+    bridge = configure_target_bridge(config["target_bridge"])
+    binding["target_bridge"] = bridge
+    if bridge["transport"] == "stdio":
+        binding["shared_collector"] = str(collector)
+    protected.extend(Path(path).resolve() for path in bridge["files"])
+    protected.append(Path(bridge["provisioning"]))
+    evidence_root = Path(bridge["evidence_root"])
+    require(not any(overlaps(evidence_root, path) for path in (root, frozen, cwd)),
+            "TARGET evidence root overlaps trusted storage or the candidate")
     require(not any(overlaps(cwd, p) for p in protected),
             "candidate cwd overlaps trusted inputs or storage")
     budget = task["budget"]
@@ -160,55 +121,37 @@ def start(args, directory):
                "clawo_version": CLAWO_VERSION, "clawo_integrity": CLAWO_INTEGRITY,
                "python": python, "python_digest": sha(Path(python).read_bytes()),
                "entry": str(ENTRY), "engine": config.get("engine", "codex"),
-               "tool_cwd": str(tool_cwd), "scheduler_files": scheduler_files,
-               "scheduler_argv": scheduler["argv"] if scheduler else [], "scheduler_digest": sha(canonical(scheduler)),
-               "scheduled_checks": scheduled,
+               "tool_cwd": str(tool_cwd),
                "wall_ms": max(1, int(budget["max_wall_seconds"] * 1000)), "repair_limit": budget["max_repair_rounds"],
                "deadline": time.time() + budget["max_wall_seconds"]})
-    if not managed:
-        with runtime(directory, binding) as (current, _):
-            fresh(current)
     runner = runner_config(config)
     require(not any(overlaps(cwd, Path(runner[k])) for k in ("node", "clawo_package")),
             "candidate cwd overlaps Clawo runtime")
     binding["runner"] = runner
     version = subprocess.check_output([runner["node"], "--version"], env=runner_env(), timeout=5)
     require(version.startswith(b"v22."), "requires Node.js 22")
-    if managed:
-        binding["collector_timeout"] = config["collector"]["timeout_seconds"]
-        binding["skills"] = str(SOURCE / "skills")
-        prepare_candidate(directory, binding, task, collector, config["expected"], config.get("cpu_sandbox"))
+    binding["collector_timeout"] = config["collector"]["timeout_seconds"]
+    binding["skills"] = str(SOURCE / "skills")
+    prepare_candidate(directory, binding, task, collector, config["expected"])
     spec = compile_spec(binding)
     binding["spec_digest"] = sha(canonical(spec))
     binding["final_contract_digest"] = sha(canonical(spec["contract"]))
     clawo = Clawo(binding)
-    if evidence_kind == TARGET:
-        # Starting or inspecting a run never spends GPU time. The first
-        # dispatched verifier binds a TARGET job only after capturing the
-        # candidate produced by the preceding Goal.
-        save(path, binding)
-        with record(directory, binding) as current:
-            candidate = current["current_candidate"]
-            save(directory / "handoff.json", {
-                "stage": "adaptation",
-                "run_id": binding["run_id"],
-                "candidate_id": candidate["candidate_id"],
-                "candidate_digest": candidate["snapshot_digest"],
-                "workspace": binding["cwd"],
-                "frozen": binding["frozen"],
-                "deadline": binding["deadline"],
-                "repairs_remaining": binding["repair_limit"],
-                "checks": {},
-                "target": "unbound",
-            })
-    else:
-        with runtime(directory, binding) as (current, _):
-            fresh(current)
-            binding["run_binding_digest"] = current.identity.run_binding_digest
-        save(path, binding)
-        with runtime(directory, binding) as (current, _):
-            if managed:
-                Attempts(binding).write_handoff(current, "adaptation", {})
+    save(path, binding)
+    with record(directory, binding) as current:
+        candidate = current["current_candidate"]
+        save(directory / "handoff.json", {
+            "stage": "adaptation",
+            "run_id": binding["run_id"],
+            "candidate_id": candidate["candidate_id"],
+            "candidate_digest": candidate["snapshot_digest"],
+            "workspace": binding["cwd"],
+            "frozen": binding["frozen"],
+            "deadline": binding["deadline"],
+            "repairs_remaining": binding["repair_limit"],
+            "checks": {},
+            "target": "unbound",
+        })
     # If the response is lost, never repeat the start for this binding.
     reply = clawo.request("start", spec=spec, cwd=binding["cwd"])
     require(reply.get("runId") == directory.name, "Clawo start returned a different run")
@@ -223,24 +166,18 @@ def load(directory):
             and binding["workflow_digest"] == fingerprint(), "local run binding or Workflow changed")
     if "run_binding_digest" in binding:
         sha256(binding["run_binding_digest"], "run_binding_digest")
-    require("run_binding_digest" in binding or binding.get("evidence_kind") == TARGET,
-            "local run binding lacks its Judge Runtime identity")
     require(str(ENTRY) == binding["entry"] and sys.executable == binding["python"]
             and sha(Path(sys.executable).read_bytes()) == binding["python_digest"], "Workflow entry or Python changed")
     task = read(Path(binding["frozen"]) / "task.yaml")
-    if "workspace_baseline" in binding:
-        expected_plan = sha(canonical(task["placement"])) if "placement" in task else None
-        require(binding.get("placement_digest") == expected_plan, "frozen placement plan changed")
-    expected_mode = TARGET if task.get("evidence_kind") == "official_base" else FIXTURE
-    require(binding.get("evidence_kind") == expected_mode,
-            "Workflow evidence mode and checks differ from the frozen task")
-    cwd = safe(Path(binding["tool_cwd"]))
-    scheduler = command(binding["scheduler_argv"], cwd, binding["scheduler_files"]) if binding["scheduled_checks"] else None
-    require(binding["scheduler_digest"] == sha(canonical(scheduler)), "scheduler command changed")
-    if binding.get("evidence_kind") == TARGET:
-        require(binding.get("write_paths"), "formal Workflow lacked frozen write paths")
-        require(verify_target_bridge(binding) == binding.get("target_bridge"),
-                "trusted TARGET bridge changed")
+    expected_plan = sha(canonical(task["placement"])) if "placement" in task else None
+    require(binding.get("placement_digest") == expected_plan, "frozen placement plan changed")
+    require(task.get("evidence_kind") == "official_base" and binding.get("evidence_kind") == TARGET,
+            "Workflow evidence mode differs from the frozen task")
+    require(binding.get("write_paths"), "formal Workflow lacked frozen write paths")
+    require(binding.get("scheduled_checks", []) == [], "formal Workflow uses target_bridge for scheduling")
+    safe(Path(binding["tool_cwd"]))
+    require(verify_target_bridge(binding) == binding.get("target_bridge"),
+            "trusted TARGET bridge changed")
     require(runner_config(binding["runner"]) == binding["runner"], "bound Clawo runtime changed")
     return binding
 
@@ -252,8 +189,6 @@ def target_bound(directory, binding):
 
 def settle_bound_target(binding, directory):
     """Record the Judge identity after a dispatched verifier bound TARGET."""
-    if binding.get("evidence_kind") != TARGET:
-        return True
     if not target_bound(directory, binding):
         return False
     if "run_binding_digest" not in binding:

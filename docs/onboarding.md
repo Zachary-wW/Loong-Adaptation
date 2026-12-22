@@ -135,7 +135,7 @@ python3 -m task prepare \
 python3 -m task verify --frozen "$FROZEN_DIR"
 ```
 
-CPU 夹具只能使用 `evidence_kind: local_fixture` 和 `--allow-fixture`。它不执行真实 BASE，也不能作为正式运行。
+本地 CPU 回归由测试侧模拟训练输入和结果。步骤见[本地 CPU 测试](local-cpu-testing.md)。
 
 ## 5. 确定候选改动范围
 
@@ -252,6 +252,6 @@ python3 -m scripts.delivery replay \
 | `preflight` 或 `prepare` 退出 `2` | 保留 staging 和错误，核对路径、预算、GPU 或输入摘要 |
 | 候选变化后旧回执为 PASS | 为当前候选创建新快照和 attempt，不继承旧 PASS |
 | 作业提交状态不确定 | 先查询同一稳定键，核对作业和清理状态 |
-| 当前证据不足 | 保留历史记录，不把 `local_fixture` 或回放结果升级为正式验收 |
+| 当前证据不足 | 保留历史记录，按原版本复核历史测试记录或回放结果 |
 
 更完整的记录格式、Runtime 保护条件和恢复规则见 [Task 参考](../task/README.md)、[Workflow 参考](../goal/workflow/README.md)、[Judge 参考](../judge/README.md) 和[验收协议](contracts.md)。

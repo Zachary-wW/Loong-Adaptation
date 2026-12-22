@@ -125,7 +125,7 @@ python3 -m scripts.rsi verify runs/rsi/trial
 python3 -B -m unittest tests.integration.test_rsi
 # 使用已配置的 Node.js 22 和 Clawo 8.6.0
 WORKFLOW_CLAWO_PACKAGE="$WORKFLOW_CLAWO_PACKAGE" python3 -B -m unittest \
-  tests.workflow.test_workflow.WorkflowTests.test_managed_precision_data_regression_returns_to_adaptation
+  tests.workflow.test_workflow_target.TargetWorkflowTests.test_precision_data_regression_returns_to_adaptation
 WORKFLOW_CLAWO_PACKAGE="$WORKFLOW_CLAWO_PACKAGE" python3 -B -m unittest \
   tests.workflow.test_workflow tests.workflow.test_workflow_target -k placement
 ```

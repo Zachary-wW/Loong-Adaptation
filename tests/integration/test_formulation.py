@@ -7,6 +7,7 @@ import venv
 from pathlib import Path
 
 import yaml
+from tests.cli_fixture import gpu_environment
 
 from goal.common import load_mapping
 from task.preflight import fingerprint
@@ -69,6 +70,7 @@ class FormulationTest(unittest.TestCase):
         self.tokenizer.write_text('{"vocab":1}\n')
         self.manifest.write_text("fixture-venv-v1\n")
 
+        self.task_env = gpu_environment(self.root / "fixture-bin")
         self.venv = self.root / "venv"
         venv.EnvBuilder(with_pip=False, clear=True, symlinks=True).create(self.venv)
         self.python = self.venv / "bin" / "python"
@@ -88,7 +90,7 @@ class FormulationTest(unittest.TestCase):
             "landing_dir": "model",
             "write_paths": ["model", "WORK_LOG.md"],
             "scope": "train",
-            "gpu_count": 0,
+            "gpu_count": 1,
             "agent_model": "fixture-agent",
             "training_config": str(self.config),
         }, sort_keys=False))
@@ -97,7 +99,7 @@ class FormulationTest(unittest.TestCase):
     def cli(self, *argv, expected=0):
         result = subprocess.run(
             [sys.executable, "-B", "-m", "goal", *map(str, argv)],
-            cwd=ROOT, capture_output=True, text=True, timeout=30)
+            cwd=ROOT, env=self.task_env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
 
@@ -116,7 +118,7 @@ class FormulationTest(unittest.TestCase):
             "task_id": "synthetic-cpu",
             "model": model,
             "scope": "train",
-            "evidence_kind": "local_fixture",
+            "evidence_kind": "official_base",
             "landing_dir": "model",
             "write_paths": ["model", "WORK_LOG.md"],
         })
@@ -143,7 +145,7 @@ class FormulationTest(unittest.TestCase):
                 "--start-step", "{start_step}",
                 "--steps", "{steps}",
             ],
-            "env": {},
+            "env": {"CUDA_VISIBLE_DEVICES": "0"},
             "timeout_seconds": 5,
             "artifacts": [],
         }
@@ -183,9 +185,10 @@ class FormulationTest(unittest.TestCase):
             },
         }
         task["budget"] = {
-            "gpus": 0,
+            "gpus": 1,
+            "min_free_memory_mib": 4096,
             "max_base_runs": 1,
-            "max_gpu_hours": 0,
+            "max_gpu_hours": 1,
             "max_wall_seconds": 10,
             "max_repair_rounds": 1,
         }
@@ -249,19 +252,19 @@ class FormulationTest(unittest.TestCase):
         preflight = self.root / "preflight"
         result = subprocess.run(
             [sys.executable, "-B", "-m", "task", "preflight",
-             "--task", str(task_path), "--output", str(preflight), "--allow-fixture"],
-            cwd=ROOT, capture_output=True, text=True, timeout=30)
+             "--task", str(task_path), "--output", str(preflight)],
+            cwd=ROOT, env=self.task_env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
         frozen = self.root / "frozen"
         result = subprocess.run(
             [sys.executable, "-B", "-m", "task", "prepare",
-             "--task", str(task_path), "--output", str(frozen), "--allow-fixture"],
-            cwd=ROOT, capture_output=True, text=True, timeout=30)
+             "--task", str(task_path), "--output", str(frozen)],
+            cwd=ROOT, env=self.task_env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         result = subprocess.run(
             [sys.executable, "-B", "-m", "task", "verify", "--frozen", str(frozen)],
-            cwd=ROOT, capture_output=True, text=True, timeout=30)
+            cwd=ROOT, env=self.task_env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(fingerprint(self.base), source_before)
 
@@ -312,9 +315,8 @@ assert training["sample_ids_by_rank"] == {"0": ["1e-08"]}
 
                 result = subprocess.run(
                     [sys.executable, "-B", "-m", "task", "prepare",
-                     "--task", str(task_path), "--output", str(self.root / f"frozen-{index}"),
-                     "--allow-fixture"],
-                    cwd=ROOT, capture_output=True, text=True, timeout=30)
+                     "--task", str(task_path), "--output", str(self.root / f"frozen-{index}")],
+                    cwd=ROOT, env=self.task_env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_inspect_reports_missing_inputs_and_refuses_overwrite(self):

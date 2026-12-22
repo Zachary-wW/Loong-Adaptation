@@ -15,7 +15,7 @@ FINAL = "final_contract"
 def goal_launcher(binding):
     """Return the mandatory launch boundary for formal candidate Goals."""
     if binding.get("evidence_kind") != "official_target":
-        return {}
+        raise ValueError("Workflow requires protected official_target evidence")
     bridge = binding.get("target_bridge")
     if not isinstance(bridge, dict) or not isinstance(bridge.get("isolation"), dict):
         raise ValueError("formal TARGET Goal lacks frozen provisioning")
